@@ -1,8 +1,10 @@
 ﻿<#
 .SYNOPSIS
-  CloudVault Drive — interactive installer / updater for Windows.
-  Checks installed versions of CloudVault Drive, rclone, WinFsp, and Edge WebView2,
-  and asks for explicit permission before downloading, installing, or updating anything.
+  CloudVault Drive — auto-updater & interactive dependency installer for Windows.
+  Automatically installs/updates CloudVault.exe (SHA-256 verified) and cleans up
+  obsolete/temporary files in the install folder while preserving .env, Telegram
+  session/config, index, and portable data. Asks [y/N] before installing/updating
+  system dependencies (WebView2, rclone, WinFsp).
 
 .PARAMETER InstallDir
   Target directory for CloudVault.exe and deps\ (default: %LOCALAPPDATA%\CloudVaultDrive\app).
@@ -121,25 +123,23 @@ if (-not $cvAsset) { throw "Asset CloudVault.exe not found in release $cvLatestT
 
 $needCv = $false
 if (-not (Test-Path $cvExe)) {
-  Write-Host "  [MISSING] CloudVault.exe is not installed in $InstallDir. Latest: $cvLatestTag" -ForegroundColor Yellow
-  $needCv = Confirm-Action "Download and install CloudVault Drive $cvLatestTag?"
+  Write-Host "  [INSTALL] CloudVault.exe is not installed in $InstallDir. Latest: $cvLatestTag" -ForegroundColor Yellow
+  $needCv = (-not $CheckOnly)
 } elseif ($localCvVer -and (Compare-Ver $localCvVer $cvLatestTag) -ge 0) {
   Write-Host "  [OK] CloudVault Drive is up to date ($localCvVer)." -ForegroundColor Green
 } else {
   $curLabel = if ($localCvVer) { $localCvVer } else { 'unknown version' }
-  Write-Host "  [UPDATE] CloudVault Drive: $curLabel -> $cvLatestTag" -ForegroundColor Yellow
-  $needCv = Confirm-Action "Update CloudVault Drive to $cvLatestTag?"
+  Write-Host "  [UPDATE] Auto-updating CloudVault Drive: $curLabel -> $cvLatestTag" -ForegroundColor Yellow
+  $needCv = (-not $CheckOnly)
 }
 
 if ($needCv) {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-  $running = Get-Process -Name 'CloudVault','cloudvault' -ErrorAction SilentlyContinue
+  $running = Get-Process -Name 'CloudVault','cloudvault','rclone' -ErrorAction SilentlyContinue
   if ($running) {
-    Write-Host '  Note: CloudVault appears to be running. Close it before overwriting if prompted.' -ForegroundColor Yellow
-    if (Confirm-Action 'Stop running CloudVault/rclone processes to update?') {
-      Stop-Process -Name 'CloudVault','cloudvault','rclone' -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Seconds 1
-    }
+    Write-Host '  Stopping running CloudVault / rclone processes to update...' -ForegroundColor Yellow
+    Stop-Process -Name 'CloudVault','cloudvault','rclone' -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800
   }
   $tmpExe = "$cvExe.download"
   Write-Host "  Downloading $($cvAsset.name) ($cvLatestTag)..."
@@ -147,7 +147,7 @@ if ($needCv) {
   Verify-Sha256 $tmpExe $cvAsset
   Move-Item -Path $tmpExe -Destination $cvExe -Force
   Set-Content -Path $verFile -Value $cvLatestTag -Encoding ASCII
-  Write-Host "  [DONE] Installed $cvExe ($cvLatestTag)" -ForegroundColor Green
+  Write-Host "  [DONE] Updated $cvExe ($cvLatestTag)" -ForegroundColor Green
 }
 
 # --- 3. Check / install / update rclone ---
@@ -157,8 +157,12 @@ $systemRclone = (Get-Command rclone -ErrorAction SilentlyContinue).Source
 $activeRclone = if (Test-Path $localRclone) { $localRclone } elseif ($systemRclone) { $systemRclone } else { $null }
 $localRcVer = $null
 if ($activeRclone) {
-  $verLine = (& $activeRclone version 2>$null | Select-Object -First 1)
-  $localRcVer = Normalize-Version $verLine
+  try {
+    $verLine = (& $activeRclone version 2>$null | Select-Object -First 1)
+    $localRcVer = Normalize-Version $verLine
+  } catch {
+    $localRcVer = $null
+  }
 }
 
 $rcRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/rclone/rclone/releases/latest' -Headers $Headers
@@ -238,14 +242,91 @@ if ($needWf -and $wfAsset) {
   }
   if ((Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll') -or (Test-Path 'C:\Program Files\WinFsp\bin\winfsp-x64.dll')) {
     Write-Host '  [DONE] WinFsp installed.' -ForegroundColor Green
+    Remove-Item -Force -Path $msiPath -ErrorAction SilentlyContinue
   } else {
     Write-Host "  [WARN] WinFsp DLL not detected yet. You can run $msiPath manually as Administrator." -ForegroundColor Yellow
   }
 }
 
+# --- 5. Clean up obsolete/unnecessary files while keeping essentials (.env, Telegram data, binaries) ---
+Write-Step 'Cleaning up obsolete/temporary files (preserving .env, Telegram session, config & index)'
+$winfspReady = [bool]((Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll') -or (Test-Path 'C:\Program Files\WinFsp\bin\winfsp-x64.dll'))
+$removedCount = 0
+$seenRemove = @{}
+
+function Remove-OrReport([string]$targetPath) {
+  if (-not (Test-Path -LiteralPath $targetPath)) { return }
+  $key = $targetPath.ToLowerInvariant()
+  if ($seenRemove.ContainsKey($key)) { return }
+  $seenRemove[$key] = $true
+  if ($CheckOnly) {
+    Write-Host "  [WOULD REMOVE] $targetPath" -ForegroundColor Yellow
+  } else {
+    Remove-Item -LiteralPath $targetPath -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $targetPath)) {
+      Write-Host "  [REMOVED] $targetPath" -ForegroundColor DarkGray
+      $script:removedCount++
+    }
+  }
+}
+
+if (Test-Path -LiteralPath $InstallDir) {
+  $resolvedDir = (Resolve-Path -LiteralPath $InstallDir).Path.TrimEnd('\')
+  $unsafeRoots = @($env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:TEMP, [IO.Path]::GetPathRoot($resolvedDir)) |
+    Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() }
+  $isRootOrHome = $unsafeRoots -contains $resolvedDir.ToLowerInvariant()
+  $isSourceRepo = (Test-Path -LiteralPath (Join-Path $resolvedDir '.git')) -or (Test-Path -LiteralPath (Join-Path $resolvedDir 'go.mod'))
+
+  # Always remove known temporary leftovers (safe even in a source repo).
+  Get-ChildItem -LiteralPath $resolvedDir -Force -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '(\.exe~|\.download|\.tmp|\.old)$' } |
+    ForEach-Object { Remove-OrReport $_.FullName }
+  if ($winfspReady) {
+    Remove-OrReport (Join-Path $depsDir 'winfsp.msi')
+  }
+
+  # In a dedicated app install folder, remove anything outside the strict allowlist.
+  if ($isRootOrHome) {
+    Write-Host "  [SKIP] '$resolvedDir' is a user/system root — only temp leftovers were cleaned." -ForegroundColor Yellow
+  } elseif ($isSourceRepo) {
+    Write-Host '  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact.' -ForegroundColor Yellow
+  } else {
+    $keepRoot = @('cloudvault.exe', '.cloudvault-version', '.env', 'portable', 'cloudvault-data', 'deps')
+    Get-ChildItem -LiteralPath $resolvedDir -Force -ErrorAction SilentlyContinue |
+      Where-Object { $keepRoot -notcontains $_.Name.ToLowerInvariant() } |
+      ForEach-Object { Remove-OrReport $_.FullName }
+
+    if (Test-Path -LiteralPath $depsDir) {
+      $keepDeps = @('rclone.exe', 'license-rclone.txt')
+      if (-not $winfspReady) { $keepDeps += 'winfsp.msi' }
+      Get-ChildItem -LiteralPath $depsDir -Force -ErrorAction SilentlyContinue |
+        Where-Object { $keepDeps -notcontains $_.Name.ToLowerInvariant() } |
+        ForEach-Object { Remove-OrReport $_.FullName }
+    }
+  }
+}
+
+# Clean only stale temp files inside app data dir (never touch config.json*, local-key.bin, index*.json, webview2).
+$dataDir = if (Test-Path (Join-Path $InstallDir 'CloudVault-data')) {
+  Join-Path $InstallDir 'CloudVault-data'
+} elseif (Test-Path (Join-Path $InstallDir 'portable')) {
+  Join-Path $InstallDir 'CloudVault-data'
+} else {
+  Join-Path $env:APPDATA 'CloudVaultDrive'
+}
+$rcloneTmp = Join-Path $dataDir 'rclone-cache\tmp'
+if (Test-Path -LiteralPath $rcloneTmp) {
+  Get-ChildItem -LiteralPath $rcloneTmp -Force -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-OrReport $_.FullName }
+}
+if (-not $CheckOnly) {
+  Write-Host "  [OK] Cleanup finished ($removedCount item(s) removed). Preserved .env, config, Telegram session & index." -ForegroundColor Green
+}
+
 Write-Host "`n=================================================" -ForegroundColor Cyan
 Write-Host '  Summary' -ForegroundColor Cyan
 Write-Host "  App location : $cvExe"
+Write-Host "  User data    : $dataDir (preserved)"
 Write-Host "  Next step    : Launch CloudVault.exe, enter api_id/api_hash from https://my.telegram.org, and scan QR code."
 Write-Host '=================================================' -ForegroundColor Cyan
 

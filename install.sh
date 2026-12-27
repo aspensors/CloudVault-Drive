@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CloudVault Drive — interactive installer / updater for Linux and macOS.
-# Checks CloudVault Drive, rclone, and FUSE availability, and asks permission
-# before downloading, installing, or updating anything.
+# CloudVault Drive — auto-updater & interactive dependency installer for Linux and macOS.
+# Automatically installs/updates the cloudvault binary (SHA-256 verified) and cleans
+# obsolete/temporary files in the install folder while preserving .env, Telegram
+# session/config, index, and portable data. Asks [y/N] for system deps (FUSE, rclone).
 
 REPO="aspensors/CloudVault-Drive"
 INSTALL_DIR="${CLOUDVAULT_INSTALL_DIR:-$HOME/.local/share/cloudvault-drive}"
@@ -106,17 +107,21 @@ LOCAL_VER=""
 
 NEED_CV=0
 if [ ! -x "$CV_BIN" ]; then
-  echo "  [MISSING] cloudvault is not installed. Latest: $CV_TAG"
-  confirm "Download and install CloudVault Drive $CV_TAG?" && NEED_CV=1 || true
+  echo "  [INSTALL] cloudvault is not installed. Latest: $CV_TAG"
+  [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
 elif [ "$LOCAL_VER" != "$CV_TAG" ]; then
-  echo "  [UPDATE] CloudVault Drive: ${LOCAL_VER:-unknown} -> $CV_TAG"
-  confirm "Update CloudVault Drive to $CV_TAG?" && NEED_CV=1 || true
+  echo "  [UPDATE] Auto-updating CloudVault Drive: ${LOCAL_VER:-unknown} -> $CV_TAG"
+  [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
 else
   echo "  [OK] CloudVault Drive is up to date ($LOCAL_VER)."
 fi
 
 if [ "$NEED_CV" -eq 1 ]; then
   mkdir -p "$INSTALL_DIR"
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -x cloudvault 2>/dev/null || true
+    sleep 0.5 || true
+  fi
   TMP_BIN="$CV_BIN.download"
   curl -fL "$CV_URL" -o "$TMP_BIN"
   if [[ "$CV_DIGEST" == sha256:* ]]; then
@@ -188,9 +193,77 @@ if [ "$NEED_RC" -eq 1 ]; then
   echo "  [DONE] Installed $LOCAL_RC ($RC_TAG)"
 fi
 
+# 4. Clean up obsolete/temporary files while keeping essentials (.env, Telegram data, binaries)
+echo ""
+echo "==> Cleaning up obsolete/temporary files (preserving .env, Telegram session, config & index)"
+REMOVED=0
+remove_or_report() {
+  local target="$1"
+  [ -e "$target" ] || [ -L "$target" ] || return 0
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    echo "  [WOULD REMOVE] $target"
+  else
+    rm -rf -- "$target"
+    echo "  [REMOVED] $target"
+    REMOVED=$((REMOVED + 1))
+  fi
+}
+
+if [ -d "$INSTALL_DIR" ]; then
+  REAL_DIR="$(cd "$INSTALL_DIR" && pwd)"
+  # Always remove known temp leftovers.
+  for f in "$REAL_DIR"/*.download "$REAL_DIR"/*.tmp "$REAL_DIR"/*.old "$REAL_DIR"/*~; do
+    [ -e "$f" ] || continue
+    remove_or_report "$f"
+  done
+
+  if [ "$REAL_DIR" = "/" ] || [ "$REAL_DIR" = "$HOME" ] || [ "$REAL_DIR" = "${XDG_DATA_HOME:-$HOME/.local/share}" ]; then
+    echo "  [SKIP] '$REAL_DIR' is a user/system root — only temp leftovers were cleaned."
+  elif [ -d "$REAL_DIR/.git" ] || [ -f "$REAL_DIR/go.mod" ]; then
+    echo "  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact."
+  else
+    shopt -s nullglob dotglob
+    for item in "$REAL_DIR"/*; do
+      base="$(basename "$item")"
+      case "$base" in
+        .|..|cloudvault|.cloudvault-version|.env|portable|CloudVault-data|deps) ;;
+        *) remove_or_report "$item" ;;
+      esac
+    done
+    if [ -d "$REAL_DIR/deps" ]; then
+      for item in "$REAL_DIR/deps"/*; do
+        base="$(basename "$item")"
+        case "$base" in
+          .|..|rclone) ;;
+          *) remove_or_report "$item" ;;
+        esac
+      done
+    fi
+    shopt -u nullglob dotglob
+  fi
+fi
+
+# Clean only stale temp files inside data dir (never touch config.json*, local-key.bin, index*.json).
+if [ -d "$INSTALL_DIR/CloudVault-data" ] || [ -f "$INSTALL_DIR/portable" ]; then
+  DATA_DIR="$INSTALL_DIR/CloudVault-data"
+else
+  DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/CloudVaultDrive"
+fi
+if [ -d "$DATA_DIR/rclone-cache/tmp" ]; then
+  shopt -s nullglob dotglob
+  for item in "$DATA_DIR/rclone-cache/tmp"/*; do
+    remove_or_report "$item"
+  done
+  shopt -u nullglob dotglob
+fi
+if [ "$CHECK_ONLY" -eq 0 ]; then
+  echo "  [OK] Cleanup finished ($REMOVED item(s) removed). Preserved .env, config, Telegram session & index."
+fi
+
 echo ""
 echo "================================================="
 echo "  Binary: $CV_BIN"
+echo "  Data  : $DATA_DIR (preserved)"
 echo "  Run   : $CV_BIN"
 echo "  Next  : enter api_id/api_hash from https://my.telegram.org and sign in."
 echo "================================================="
