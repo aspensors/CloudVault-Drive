@@ -6,6 +6,148 @@
 
 > **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Не аффилирован с Telegram, Xerife Tech или dimzfrantic.
 
+---
+
+## Быстрая установка одной командой (с проверкой зависимостей)
+
+Скрипт установки ничего не ставит и не обновляет без вашего подтверждения (`[y/N]` на каждый компонент):
+1. Проверяет системные зависимости и их версии (**WebView2 Runtime**, **rclone**, **WinFsp** на Windows; **fuse3 / macFUSE** и **rclone** на Linux/macOS).
+2. Проверяет последний релиз **CloudVault Drive** на GitHub.
+3. Если чего-то не хватает или доступна новая версия — **спрашивает разрешение**, скачивает с официального GitHub Release и **проверяет SHA-256**.
+4. Не трогает ваши ключи (`.env`) и настройки (`%APPDATA%\CloudVaultDrive\config.json`).
+
+### Windows (PowerShell)
+
+**Одна команда:**
+```powershell
+irm https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 | iex
+```
+
+**Более безопасный вариант (сначала скачать и просмотреть скрипт):**
+```powershell
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 -OutFile install.ps1
+notepad install.ps1   # при желании просмотрите код
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+**Дополнительные режимы:**
+```powershell
+# Только проверить установленные версии и наличие обновлений (ничего не менять)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly
+
+# Установить в свою папку
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir "D:\Apps\CloudVault"
+```
+
+По умолчанию устанавливается в `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` и `deps\`). Повторный запуск той же команды работает как **интерактивное обновление**.
+
+### Linux / macOS (Bash)
+
+**Одна команда:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.sh | bash
+```
+
+**Только проверка без изменений / своя папка:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.sh -o install.sh
+bash install.sh --check-only
+bash install.sh --dir "$HOME/Apps/cloudvault"
+```
+
+По умолчанию устанавливается в `~/.local/share/cloudvault-drive/` (`cloudvault` и `deps/rclone`).
+
+---
+
+## Установка вручную (без команды, от и до)
+
+### Шаг 1. Скачайте CloudVault Drive
+Перейдите в [Releases → latest](https://github.com/aspensors/CloudVault-Drive/releases/latest) и скачайте файл для вашей системы:
+- **Windows (64-bit):** `CloudVault.exe`
+- **Linux (64-bit):** `cloudvault-linux-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
+- **macOS (Apple Silicon):** `cloudvault-darwin-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
+
+Создайте любую удобную папку (например, `C:\Apps\CloudVault\`) и положите туда исполняемый файл. Рядом создайте подпапку `deps\`.
+
+### Шаг 2. Установите зависимости
+
+#### Для Windows
+1. **rclone** (обязательно — монтирует диск):
+   - Скачайте `rclone-vX.Y.Z-windows-amd64.zip` с [rclone.org/downloads](https://rclone.org/downloads/) (или [github.com/rclone/rclone/releases](https://github.com/rclone/rclone/releases)).
+   - Распакуйте `rclone.exe` в подпапку `deps\rclone.exe` рядом с `CloudVault.exe` *(либо добавьте `rclone.exe` в системный `PATH`)*.
+2. **WinFsp** (обязательно для файлов крупнее 50 МБ):
+   - Скачайте `winfsp-*.msi` с [github.com/winfsp/winfsp/releases](https://github.com/winfsp/winfsp/releases) и установите от имени администратора *(либо выполните `winget install WinFsp.WinFsp`)*.
+   - При желании положите копию установщика в `deps\winfsp.msi`.
+3. **Microsoft Edge WebView2 Runtime** (для отдельного окна приложения):
+   - На Windows 11 и большинстве Windows 10 уже предустановлен.
+   - Если отсутствует — скачайте с [developer.microsoft.com/microsoft-edge/webview2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) *(или `winget install Microsoft.EdgeWebView2Runtime`)*. Без него приложение всё равно работает через fallback в браузере.
+
+#### Для Linux
+1. **fuse3:** `sudo apt install fuse3` (Debian/Ubuntu), `sudo dnf install fuse3` (Fedora) или `sudo pacman -S fuse3` (Arch).
+2. **rclone:** установите через пакетный менеджер или скачайте с [rclone.org/downloads](https://rclone.org/downloads/) и положите в `PATH` или `deps/rclone` (`chmod +x`).
+
+#### Для macOS
+1. **macFUSE:** скачайте с [osxfuse.github.io](https://osxfuse.github.io/) или `brew install --cask macfuse`.
+2. **rclone:** `brew install rclone` (или бинарник в `deps/rclone`).
+
+### Шаг 3. Получите `api_id` и `api_hash` в Telegram
+1. Откройте [my.telegram.org](https://my.telegram.org) и войдите по номеру телефона (код придёт внутрь Telegram).
+2. Перейдите в **API development tools** и создайте приложение:
+   - **App title:** например `CloudVault Drive` *(без слова `Telegram`, от 5 символов)*
+   - **Short name:** например `cloudvaultdrive` *(латиница/цифры, 5–32 символа)*
+   - **URL:** можно оставить пустым
+   - **Platform:** `Desktop`
+   - **Description:** короткое описание *(необязательно)*
+3. Скопируйте **`App api_id`** (число) и **`App api_hash`** (32 hex-символа).
+   > Если `my.telegram.org` пишет `Too many attempts. Please try again later.`, не кликайте повторно — выждите 24 часа и попробуйте с мобильного интернета без VPN/прокси в режиме инкогнито. Никогда не используйте чужие ключи официальных клиентов и никому не передавайте свой `api_hash`.
+
+### Шаг 4. Первый запуск и настройка
+1. Запустите `CloudVault.exe` (или `./cloudvault`).
+   - *Примечание Windows SmartScreen:* у программы нет платной подписи кода, поэтому при первом запуске Windows может показать «Система Windows защитила ваш компьютер» → нажмите **Подробнее → Выполнить в любом случае**.
+2. Вставьте `api_id` и `api_hash` в поля на первом экране и нажмите **Проверить и сохранить**.
+   - Ключ проверяется через Telegram и сохраняется зашифрованным через **Windows DPAPI** (или локальный `AES-256-GCM` с правами `0600` на Linux/macOS).
+   - Альтернатива для разработчиков: создать файл `.env` рядом с `.exe` по шаблону [.env.example](.env.example).
+3. Войдите в аккаунт Telegram по **QR-коду** (`Telegram → Настройки → Устройства → Подключить устройство`) или по **номеру телефона** (поддерживается облачный пароль 2FA).
+4. После входа автоматически:
+   - создаётся приватный канал хранения **`CloudVault Drive`**,
+   - создаётся отдельная вкладка чатов **`CloudVault`** в Telegram и (по умолчанию) каналы диска убираются в архив, чтобы не засорять «Все чаты»,
+   - монтируется виртуальный диск (на Windows по умолчанию **`T:`**).
+5. **По желанию:**
+   - Во вкладке **Настройки** включите **шифрование** (`Chunked AES-256-GCM` + шифрованный индекс имён). Запомните пароль — восстановить данные без него невозможно.
+   - Во вкладке **Синхронизация** загрузите список чатов и включите автоимпорт из **Избранного (`Saved Messages`)** / групп / каналов в `/Telegram/<Чат>/<Категория>`.
+
+---
+
+## Все зависимости проекта
+
+### 1. Системные (нужны для запуска)
+
+| Компонент | ОС | Обязателен | Назначение | Лицензия |
+|---|---|---|---|---|
+| **rclone** | Windows, Linux, macOS | Да | Монтирует локальный WebDAV-сервер (`127.0.0.1`) как диск / папку | MIT |
+| **WinFsp 2.x** | Windows | Для файлов > 50 МБ | Драйвер пользовательских ФС для Windows | GPLv3 + FLOSS |
+| **Microsoft Edge WebView2 Runtime** | Windows | Рекомендуется | Отдельное нативное окно приложения (без него — браузер) | Microsoft |
+| **FUSE3** (`fuse3`) | Linux | Да | Драйвер монтирования ФС в Linux | GPL/LGPL |
+| **macFUSE** | macOS | Да | Драйвер монтирования ФС в macOS | Custom / BSD |
+| **Аккаунт Telegram + `api_id`/`api_hash`** | Все | Да | Облачное хранилище (через официальный API `my.telegram.org`) | Telegram API ToS |
+
+### 2. Прямые Go-зависимости (из [go.mod](go.mod))
+
+Нужны **только при сборке из исходников** (в готовом бинарнике уже скомпилированы):
+
+| Модуль | Версия | Назначение |
+|---|---|---|
+| `github.com/gotd/td` | `v0.122.0` | Чистый Go MTProto-клиент Telegram (QR, 2FA, параллельный upload/download, папки чатов) |
+| `github.com/jchv/go-webview2` | `v0.0.0-20260205173254-56598839c808` | Нативное окно WebView2 на Windows без CGO (`go-winloader`) |
+| `github.com/skip2/go-qrcode` | `v0.0.0-20200617195104-da1b6568686e` | Генерация PNG QR-кода для входа |
+| `golang.org/x/crypto` | `v0.36.0` | `scrypt` и `HKDF-SHA256` для хранилища ключей и chunked AEAD |
+| `golang.org/x/sys` | `v0.31.0` | Windows DPAPI (`CryptProtectData`), реестр автозапуска, Win32 API |
+| `golang.org/x/text` | `v0.23.0` | Unicode NFC-нормализация пароля шифрования |
+
+*Для сборки из исходников требуется **Go 1.23+** (тестировалось на Go 1.27.5, `CGO_ENABLED=0`).*
+
+---
+
 ## Что улучшено по сравнению с Tele2Drive
 
 - **Отдельное нативное окно на Windows:** `go-webview2` (системный Microsoft Edge WebView2, ~16 МБ вместо Electron), тёмный заголовок окна, встроенная иконка, сворачивание в трей по нажатию `×`.
@@ -20,26 +162,20 @@
 - **Чистая работа с кэшем превью:** SHA-256 имена файлов, атомарная запись, LRU-очистка.
 - **Защита локального Web UI:** `127.0.0.1:0`, случайный токен сессии, `HttpOnly; SameSite=Strict` cookie, проверка `Origin`, строгий CSP, отсутствие `innerHTML` с недоверенными строками.
 
-## Подготовка к запуску
+---
 
-### 1. Ключи Telegram (`api_id` / `api_hash`)
-Зарегистрируйте приложение на [my.telegram.org](https://my.telegram.org) (*API development tools*).
-> Введите ключи прямо при первом запуске в интерфейсе (они шифруются через **Windows DPAPI** / локальный `AES-256-GCM`) либо задайте их в `.env` (см. [.env.example](.env.example)). Ключи **никогда** не зашиваются в исходный код или бинарник.
-
-### 2. Компоненты монтирования
-В `deps/` (исключены из Git) должны находиться:
-- Windows: `deps/rclone.exe` и `deps/winfsp.msi` (плюс установленный **WinFsp** для файлов > 50 МБ)
-- macOS / Linux: `rclone` в `PATH` (или `deps/rclone`) и установленный `macFUSE` / `fuse3`
-
-## Сборка и тесты
+## Сборка из исходников и тесты
 
 ```powershell
+git clone https://github.com/aspensors/CloudVault-Drive.git
+cd CloudVault-Drive
+
 # Тесты
 go test ./...
 
 # Сборка для Windows (GUI без консольного окна)
 $env:CGO_ENABLED="0"
-go build -ldflags "-H=windowsgui -s -w" -o dist/cloudvault.exe ./cmd/cloudvault
+go build -ldflags "-H=windowsgui -s -w" -o CloudVault.exe ./cmd/cloudvault
 
 # Кросс-компиляция под Linux и macOS
 $env:GOOS="linux"; $env:GOARCH="amd64"; go build -ldflags "-s -w" -o dist/cloudvault-linux-amd64 ./cmd/cloudvault
@@ -51,5 +187,11 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -ldflags "-s -w" -o dist/cloud
 - `--hidden` — старт свёрнутым в системный трей
 - `--no-tray` — запуск без иконки в трее (для Linux/серверов)
 - `--data-dir <path>` — переопределить каталог данных
+
+## Удаление
+
+1. Закройте **CloudVault Drive** через меню трея (**Выход**) — диск отключится автоматически.
+2. Удалите папку с программой (`%LOCALAPPDATA%\CloudVaultDrive\app\` или вашу папку).
+3. Чтобы стереть локальные настройки, сессию и кэш, удалите `%APPDATA%\CloudVaultDrive\` (Windows) или `~/.config/CloudVaultDrive/` (Linux). Файлы в Telegram останутся нетронутыми; при необходимости завершите сессию в `Telegram → Настройки → Устройства`.
 
 > **Важно:** Telegram не заменяет полноценный бэкап. Храните единственную копию критически важных файлов в нескольких местах.
