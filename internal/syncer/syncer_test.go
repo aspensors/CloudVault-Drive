@@ -88,21 +88,21 @@ func TestSortSavedToChannelsIdempotent(t *testing.T) {
 	}
 }
 
-func TestSortSavedToChannelsHandlesFloodWait(t *testing.T) {
+func TestSortSavedToChannelsHandlesLongFloodWait(t *testing.T) {
 	idx := index.NewStore("")
 	_, _ = idx.MkdirAll("/Telegram/Saved Messages/Music")
 	_, _ = idx.PutFile("/Telegram/Saved Messages/Music/a.mp3", 10, []index.PartRef{
 		{MsgID: 21, Size: 10, Chat: &config.ChatRef{Type: "self"}},
 	}, 1000)
 
-	back := &fakeForwardBackend{failErr: tgerr.New(420, "FLOOD_WAIT_15")}
+	back := &fakeForwardBackend{failErr: tgerr.New(420, "FLOOD_WAIT_120")}
 	chFor := func(_ context.Context, _ string) (*config.ChatRef, error) {
 		return &config.ChatRef{Type: "channel", ID: "1001", Hash: "7"}, nil
 	}
 	var logs []string
 	n, err := SortSavedToChannels(context.Background(), back, idx, chFor, func(s string) { logs = append(logs, s) })
 	if err != nil {
-		t.Fatalf("expected graceful nil error on FLOOD_WAIT, got %v", err)
+		t.Fatalf("expected graceful nil error on long FLOOD_WAIT, got %v", err)
 	}
 	if n != 0 {
 		t.Fatalf("expected 0 forwarded on FLOOD_WAIT, got %d", n)
@@ -112,5 +112,38 @@ func TestSortSavedToChannelsHandlesFloodWait(t *testing.T) {
 	}
 	if len(logs) == 0 {
 		t.Fatal("expected FLOOD_WAIT warning logged")
+	}
+}
+
+type failOnceForwardBackend struct {
+	fakeForwardBackend
+	failed bool
+}
+
+func (f *failOnceForwardBackend) ForwardMessages(ctx context.Context, from *config.ChatRef, ids []int, to *config.ChatRef) ([]int, error) {
+	if !f.failed {
+		f.failed = true
+		return nil, tgerr.New(420, "FLOOD_WAIT_0")
+	}
+	return f.fakeForwardBackend.ForwardMessages(ctx, from, ids, to)
+}
+
+func TestSortSavedToChannelsRetriesShortFloodWait(t *testing.T) {
+	idx := index.NewStore("")
+	_, _ = idx.MkdirAll("/Telegram/Saved Messages/Music")
+	_, _ = idx.PutFile("/Telegram/Saved Messages/Music/b.mp3", 10, []index.PartRef{
+		{MsgID: 22, Size: 10, Chat: &config.ChatRef{Type: "self"}},
+	}, 1000)
+
+	back := &failOnceForwardBackend{fakeForwardBackend: fakeForwardBackend{nextMsgID: 700}}
+	chFor := func(_ context.Context, _ string) (*config.ChatRef, error) {
+		return &config.ChatRef{Type: "channel", ID: "1001", Hash: "7"}, nil
+	}
+	n, err := SortSavedToChannels(context.Background(), back, idx, chFor, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || idx.Get("/Music/b.mp3") == nil {
+		t.Fatalf("expected retry to succeed and link /Music/b.mp3, got n=%d", n)
 	}
 }

@@ -1754,7 +1754,13 @@ func (e *Engine) SyncNow() error {
 		}
 		forwarded := 0
 		if sortSaved {
-			fwd, ferr := syncer.SortSavedToChannels(ctx, c, e.index, e.folders.ChannelFor, e.Log)
+			fwd, ferr := syncer.SortSavedToChannels(ctx, c, e.index, e.folders.ChannelFor, e.Log, func(p syncer.Progress) {
+				e.mu.Lock()
+				cp := p
+				e.syncProg = &cp
+				e.mu.Unlock()
+				e.emit()
+			})
 			if ferr != nil && ctx.Err() == nil {
 				e.Log("Sort saved error: " + storage.FormatError(ferr).Error())
 			}

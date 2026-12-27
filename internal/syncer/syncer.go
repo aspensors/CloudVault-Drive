@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/tgerr"
+
 	"cloudvault/internal/config"
 	"cloudvault/internal/index"
 	"cloudvault/internal/storage"
@@ -135,24 +137,58 @@ func refPrefix(ref *config.ChatRef) string {
 
 var categoryOrder = []string{"Photos", "Videos", "Music", "Documents", "Programs", "Archives", "Other"}
 
-const forwardBatchSize = 20
+const (
+	forwardBatchSize = 20
+	maxAutoFloodWait = 60 * time.Second
+)
+
+func retryOnFlood(ctx context.Context, label string, logFn func(string), fn func() error) error {
+	for attempt := 0; attempt < 4; attempt++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if d, ok := tgerr.AsFloodWait(err); ok {
+			if d > maxAutoFloodWait || attempt == 3 {
+				return err
+			}
+			wait := d + time.Second
+			logFn(fmt.Sprintf("Sort saved (%s): Telegram rate limit — waiting %s and retrying automatically...", label, wait.Round(time.Second)))
+			select {
+			case <-time.After(wait):
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return err
+	}
+	return nil
+}
 
 // SortSavedToChannels forwards Saved Messages files (part.Chat.Type == "self")
 // into per-category private channels (/<Category>) using Telegram server-side
 // forwarding (zero re-upload, originals stay in Saved Messages). Already-forwarded
 // message IDs are recorded in Meta.Sync.SavedSorted so subsequent runs are idempotent.
+// Short Telegram FLOOD_WAIT pauses (<= 60s) are waited out automatically so one click
+// finishes creating and populating all category channels.
 func SortSavedToChannels(
 	ctx context.Context,
 	b storage.Backend,
 	idx *index.Store,
 	channelFor func(context.Context, string) (*config.ChatRef, error),
 	logFn func(string),
+	onProgress ...func(Progress),
 ) (int, error) {
 	if logFn == nil {
 		logFn = func(string) {}
 	}
 	if channelFor == nil {
 		return 0, nil
+	}
+	var report func(Progress)
+	if len(onProgress) > 0 {
+		report = onProgress[0]
 	}
 	meta := idx.Meta()
 	sorted := map[string]int{}
@@ -195,6 +231,7 @@ func SortSavedToChannels(
 	usedTags := idx.UsedTags()
 	forwardedTotal := 0
 	batchCount := 0
+	catCount := 0
 
 	for _, cat := range categoryOrder {
 		items := byCat[cat]
@@ -204,10 +241,29 @@ func SortSavedToChannels(
 		if ctx.Err() != nil {
 			return forwardedTotal, ctx.Err()
 		}
+		if catCount > 0 {
+			select {
+			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
+				return forwardedTotal, ctx.Err()
+			}
+		}
+		catCount++
+		if report != nil {
+			report(Progress{Chat: "Channel: " + cat, Added: forwardedTotal, Seen: len(items)})
+		}
 		top := "/" + cat
 		_, _ = idx.MkdirAll(top)
 		// folders.Manager.ChannelFor ignores bare top-level folder paths (expects a child path inside the folder).
-		chRef, err := channelFor(ctx, top+"/_")
+		var chRef *config.ChatRef
+		err := retryOnFlood(ctx, cat+" channel", logFn, func() error {
+			r, cerr := channelFor(ctx, top+"/_")
+			if cerr != nil {
+				return cerr
+			}
+			chRef = r
+			return nil
+		})
 		if err != nil {
 			fmtErr := storage.FormatError(err)
 			logFn(fmt.Sprintf("Sort saved (%s channel): %v", cat, fmtErr))
@@ -242,7 +298,15 @@ func SortSavedToChannels(
 			for i, it := range batch {
 				ids[i] = it.part.MsgID
 			}
-			dstIDs, ferr := b.ForwardMessages(ctx, selfRef, ids, chRef)
+			var dstIDs []int
+			ferr := retryOnFlood(ctx, cat+" forward", logFn, func() error {
+				out, e := b.ForwardMessages(ctx, selfRef, ids, chRef)
+				if e != nil {
+					return e
+				}
+				dstIDs = out
+				return nil
+			})
 			batchCount++
 			if ferr != nil {
 				fmtErr := storage.FormatError(ferr)

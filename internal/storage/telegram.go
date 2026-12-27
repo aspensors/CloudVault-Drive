@@ -133,6 +133,7 @@ type TelegramClient struct {
 	// DC invokers cached lazily for cross-DC media downloads.
 	dcMu      sync.Mutex
 	dcClients map[int]tg.Invoker
+	fileDCs   map[string]int
 
 	// Dialog list cache + single-flight guard to avoid Telegram FLOOD_WAIT bursts.
 	dialogsMu       sync.Mutex
@@ -181,6 +182,7 @@ func NewTelegramClient(apiID int, apiHash, sessionB64 string, previews *cache.Pr
 		msgCache:  map[string]cachedMsg{},
 		peRegions: map[string]map[int64]struct{}{},
 		dcClients: map[int]tg.Invoker{},
+		fileDCs:   map[string]int{},
 		prefSeen:  map[string]struct{}{},
 	}
 }
@@ -1065,10 +1067,50 @@ func (t *TelegramClient) notePERegion(part index.PartRef, plain0 []byte) []int64
 	return offs
 }
 
+const minAlignedChunk int64 = 4096
+
+// alignedChunkLimit computes the largest valid Telegram upload.getFile limit
+// (power-of-two multiple of 4 KiB dividing offset and <= remaining).
+func alignedChunkLimit(offset, remaining int64) int {
+	if offset < 0 || offset%minAlignedChunk != 0 || remaining <= 0 {
+		return 0
+	}
+	limit := int64(readChunkSize)
+	for limit >= minAlignedChunk {
+		if limit <= remaining && offset%limit == 0 {
+			return int(limit)
+		}
+		limit /= 2
+	}
+	// If remaining < 4096 at the very tail of the file, request 4096 (Telegram returns the short tail).
+	if offset%minAlignedChunk == 0 {
+		return int(minAlignedChunk)
+	}
+	return 0
+}
+
+func partWireSize(part index.PartRef) int64 {
+	if part.Crypto != nil {
+		return crypto.CipherSizeFor(part.Crypto.PlainSize)
+	}
+	return part.Size
+}
+
+func isCompleteChunk(offset int64, gotLen int, wireSize int64) bool {
+	if gotLen >= readChunkSize {
+		return true
+	}
+	if wireSize > 0 && offset+int64(gotLen) >= wireSize {
+		return true
+	}
+	return false
+}
+
 func (t *TelegramClient) fetchCachedChunk(ctx context.Context, part index.PartRef, offset int64) ([]byte, error) {
 	pk := t.previewKey(part)
+	wireSize := partWireSize(part)
 	if t.previews != nil && t.previews.Enabled() {
-		if cached := t.previews.Get(pk, offset); len(cached) > 0 {
+		if cached := t.previews.Get(pk, offset); len(cached) > 0 && isCompleteChunk(offset, len(cached), wireSize) {
 			if offset == 0 && part.Crypto == nil {
 				t.notePERegion(part, cached)
 			}
@@ -1082,25 +1124,40 @@ func (t *TelegramClient) fetchCachedChunk(ctx context.Context, part index.PartRe
 	if offset == 0 && part.Crypto == nil && t.previews != nil {
 		t.notePERegion(part, data)
 	}
-	if t.isCacheable(part, offset) {
+	if t.isCacheable(part, offset) && isCompleteChunk(offset, len(data), wireSize) {
 		go t.previews.Put(pk, offset, data)
 	}
 	return data, nil
 }
 
 func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offset int64) ([]byte, error) {
+	pk := t.previewKey(part)
+	wireSize := partWireSize(part)
 	refresh := false
-	dcID := 0
-	for attempt := 0; attempt < 5; attempt++ {
+	t.dcMu.Lock()
+	dcID := t.fileDCs[pk]
+	t.dcMu.Unlock()
+
+	var buf []byte
+	for attempt := 0; attempt < 8; attempt++ {
+		curOff := offset + int64(len(buf))
+		rem := int64(readChunkSize - len(buf))
+		if rem <= 0 {
+			return buf, nil
+		}
+		limit := alignedChunkLimit(curOff, rem)
+		if limit == 0 {
+			return buf, nil
+		}
 		msg, err := t.fetchMessage(ctx, part, refresh)
 		if err != nil {
 			return nil, err
 		}
-		docDC, loc, err := mediaLocation(msg, part.Thumb)
+		refresh = false
+		_, loc, err := mediaLocation(msg, part.Thumb)
 		if err != nil {
 			return nil, err
 		}
-		_ = docDC
 		rawClient := t.client.API()
 		if dcID > 0 {
 			if dcInv, derr := t.dcInvoker(ctx, dcID); derr == nil {
@@ -1109,14 +1166,24 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 		}
 		res, err := rawClient.UploadGetFile(ctx, &tg.UploadGetFileRequest{
 			Location: loc,
-			Offset:   offset,
-			Limit:    readChunkSize,
+			Offset:   curOff,
+			Limit:    limit,
 		})
 		if err == nil {
-			if f, ok := res.(*tg.UploadFile); ok {
-				return f.Bytes, nil
+			f, ok := res.(*tg.UploadFile)
+			if !ok {
+				return nil, fmt.Errorf("unexpected upload.getFile response: %T", res)
 			}
-			return nil, fmt.Errorf("unexpected upload.getFile response: %T", res)
+			if len(f.Bytes) == 0 {
+				return buf, nil
+			}
+			buf = append(buf, f.Bytes...)
+			if isCompleteChunk(offset, len(buf), wireSize) || len(f.Bytes)%int(minAlignedChunk) != 0 {
+				return buf, nil
+			}
+			// Telegram returned a short aligned block mid-file; continue fetching the rest of this 1 MiB chunk.
+			attempt = 0
+			continue
 		}
 		if errors.Is(err, ErrNotFound) {
 			return nil, err
@@ -1128,6 +1195,9 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 		}
 		if mig, ok := tgerr.AsType(err, "FILE_MIGRATE"); ok {
 			dcID = mig.Argument
+			t.dcMu.Lock()
+			t.fileDCs[pk] = dcID
+			t.dcMu.Unlock()
 			continue
 		}
 		if d, ok := tgerr.AsFloodWait(err); ok {
@@ -1141,7 +1211,7 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 				return nil, ctx.Err()
 			}
 		}
-		if attempt < 4 {
+		if attempt < 7 {
 			select {
 			case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
 				continue
