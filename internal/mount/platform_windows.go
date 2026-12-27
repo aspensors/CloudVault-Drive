@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 const createNoWindow = 0x08000000
@@ -25,6 +27,30 @@ func NativeDriverInstalled() bool {
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// WebView2Installed checks whether Microsoft Edge WebView2 Runtime is registered on Windows.
+func WebView2Installed() bool {
+	keys := []struct {
+		root registry.Key
+		path string
+	}{
+		{registry.LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`},
+		{registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`},
+		{registry.CURRENT_USER, `SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`},
+	}
+	for _, entry := range keys {
+		k, err := registry.OpenKey(entry.root, entry.path, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		v, _, verr := k.GetStringValue("pv")
+		_ = k.Close()
+		if verr == nil && v != "" && v != "0.0.0.0" {
 			return true
 		}
 	}

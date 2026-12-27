@@ -30,6 +30,9 @@ func NativeDriverInstalled() bool {
 	return false
 }
 
+// WebView2Installed reports true on non-Windows platforms where WebView2 is not used.
+func WebView2Installed() bool { return true }
+
 func DriveExists(_ string) bool { return false }
 
 func isMountedTarget(mountPoint string) bool {

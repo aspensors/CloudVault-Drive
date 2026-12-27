@@ -28,7 +28,7 @@ import (
 	"cloudvault/internal/webdav"
 )
 
-const AppVersion = "1.0.0"
+var AppVersion = "1.0.0"
 
 // Options configures a new Engine instance.
 type Options struct {
@@ -68,6 +68,14 @@ type SyncState struct {
 	Folders     []folders.FolderView `json:"folders"`
 }
 
+// PreflightItem reports readiness of a single runtime dependency.
+type PreflightItem struct {
+	ID       string `json:"id"`       // "rclone" | "driver" | "webview2" | "api"
+	OK       bool   `json:"ok"`
+	Required bool   `json:"required"`
+	Action   string `json:"action,omitempty"` // "open-rclone" | "install-winfsp" | "open-fuse" | "open-webview2" | "api-key"
+}
+
 // State is the full UI snapshot sent over HTTP/SSE.
 type State struct {
 	Version        string            `json:"version"`
@@ -84,8 +92,10 @@ type State struct {
 	Letter         string            `json:"letter"`
 	MountPoint     string            `json:"mountPoint"`
 	FreeLetters    []string          `json:"freeLetters"`
-	DriverOK       bool              `json:"driverOk"`
-	RcloneOK       bool              `json:"rcloneOk"`
+	DriverOK         bool              `json:"driverOk"`
+	RcloneOK         bool              `json:"rcloneOk"`
+	WebView2OK       bool              `json:"webview2Ok"`
+	Preflight        []PreflightItem   `json:"preflight"`
 	UploadMode     string            `json:"uploadMode"`
 	CacheSizeGB    int               `json:"cacheSizeGB"`
 	CacheDir       string            `json:"cacheDir"`
@@ -385,6 +395,10 @@ func (e *Engine) State() State {
 	if cacheDir == "" {
 		cacheDir = e.dataDir
 	}
+	driverOK := mount.NativeDriverInstalled()
+	rcloneOK := e.mounter.HasRclone()
+	webview2OK := mount.WebView2Installed()
+	preflight := buildPreflight(runtime.GOOS, rcloneOK, driverOK, webview2OK, apiSrc != "none")
 	st := State{
 		Version:          AppVersion,
 		OS:               runtime.GOOS,
@@ -400,8 +414,10 @@ func (e *Engine) State() State {
 		Letter:           e.cfg.Letter,
 		MountPoint:       e.cfg.MountPoint,
 		FreeLetters:      letters,
-		DriverOK:         mount.NativeDriverInstalled(),
-		RcloneOK:         e.mounter.HasRclone(),
+		DriverOK:         driverOK,
+		RcloneOK:         rcloneOK,
+		WebView2OK:       webview2OK,
+		Preflight:        preflight,
 		UploadMode:       e.cfg.UploadMode,
 		CacheSizeGB:      e.cfg.CacheSizeGB,
 		CacheDir:         cacheDir,
@@ -1069,6 +1085,156 @@ func (e *Engine) BackupNow(ctx context.Context) error {
 	}
 	e.Log(fmt.Sprintf("Index backed up to Telegram (rev %d%s).", snap.Rev, map[bool]string{true: ", encrypted", false: ""}[snap.Meta.Vault != nil && len(mk) == 32]))
 	return nil
+}
+
+func buildPreflight(goos string, rcloneOK, driverOK, webview2OK, apiOK bool) []PreflightItem {
+	driverAction := "open-fuse"
+	driverRequired := true
+	if goos == "windows" {
+		driverAction = "install-winfsp"
+		driverRequired = true
+	}
+	items := []PreflightItem{
+		{ID: "rclone", OK: rcloneOK, Required: true, Action: "open-rclone"},
+		{ID: "driver", OK: driverOK, Required: driverRequired, Action: driverAction},
+	}
+	if goos == "windows" {
+		items = append(items, PreflightItem{ID: "webview2", OK: webview2OK, Required: false, Action: "open-webview2"})
+	}
+	items = append(items, PreflightItem{ID: "api", OK: apiOK, Required: true, Action: "api-key"})
+	return items
+}
+
+// RefreshPreflight pushes an updated state snapshot with fresh dependency checks.
+func (e *Engine) RefreshPreflight() {
+	e.emit()
+}
+
+// ExportMetadata exports the current index (and VaultMeta when encryption is enabled)
+// in the standard cloudvault-index-v1 envelope. When a Vault exists, export refuses
+// to proceed unless the master key is unlocked so plaintext filenames are never leaked.
+func (e *Engine) ExportMetadata() (filename string, data []byte, encrypted bool, err error) {
+	e.mu.Lock()
+	locked := e.indexLocked
+	mk := append([]byte(nil), e.cfg.MasterKey...)
+	e.mu.Unlock()
+	if locked {
+		return "", nil, false, crypto.ErrVaultLocked
+	}
+	snap := e.index.Snapshot()
+	plainJSON, err := json.Marshal(snap)
+	if err != nil {
+		return "", nil, false, err
+	}
+	ts := time.Now().UTC().Format("20060102-150405")
+	if snap.Meta.Vault != nil {
+		if len(mk) != 32 || (snap.Meta.Vault.ID != "" && !crypto.FingerprintMatches(mk, snap.Meta.Vault.ID)) {
+			return "", nil, false, crypto.ErrVaultLocked
+		}
+		data, err = crypto.EncryptIndexEnvelope(mk, snap.Meta.Vault, plainJSON)
+		if err != nil {
+			return "", nil, false, err
+		}
+		return fmt.Sprintf("cloudvault-metadata-%s.vault.json", ts), data, true, nil
+	}
+	data, err = crypto.PlainIndexEnvelope(plainJSON)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return fmt.Sprintf("cloudvault-metadata-%s.json", ts), data, false, nil
+}
+
+// ImportMetadata validates and merges an exported cloudvault-index-v1 backup envelope
+// into the local index. Encrypted backups require either the matching unlocked key or
+// the backup password.
+func (e *Engine) ImportMetadata(raw []byte, password string) (files int, dirs int, encrypted bool, err error) {
+	var env crypto.IndexEnvelope
+	if uerr := json.Unmarshal(raw, &env); uerr != nil || env.Format != "cloudvault-index-v1" {
+		return 0, 0, false, fmt.Errorf("invalid backup format: expected cloudvault-index-v1 envelope")
+	}
+
+	e.serialMu.Lock()
+	defer e.serialMu.Unlock()
+
+	e.mu.Lock()
+	mk := append([]byte(nil), e.cfg.MasterKey...)
+	curLocked := e.indexLocked
+	pendVault := e.pendingVault
+	hasTG := e.tg != nil
+	e.mu.Unlock()
+
+	curSnap := e.index.Snapshot()
+	curVault := curSnap.Meta.Vault
+	if curVault == nil {
+		curVault = pendVault
+	}
+
+	var plain []byte
+	var importedVault *crypto.VaultMeta
+	if env.Encrypted {
+		encrypted = true
+		if password != "" && env.Vault != nil {
+			mk, err = crypto.OpenVault(env.Vault, password)
+			if err != nil {
+				return 0, 0, true, err
+			}
+		}
+		plain, importedVault, err = crypto.ParseIndexEnvelope(raw, mk)
+		if err != nil {
+			return 0, 0, true, err
+		}
+	} else {
+		if curVault != nil {
+			return 0, 0, false, fmt.Errorf("cannot import an unencrypted backup into an encrypted vault")
+		}
+		plain = env.Data
+	}
+
+	var imported index.Snapshot
+	if err := json.Unmarshal(plain, &imported); err != nil {
+		return 0, 0, encrypted, fmt.Errorf("corrupted backup payload: %w", err)
+	}
+	if imported.App != "cloudvault-drive" || imported.Version != 1 {
+		return 0, 0, encrypted, fmt.Errorf("unsupported backup app/version: %s v%d", imported.App, imported.Version)
+	}
+	if importedVault == nil {
+		importedVault = imported.Meta.Vault
+	} else if imported.Meta.Vault == nil {
+		v := *importedVault
+		imported.Meta.Vault = &v
+	}
+	if curVault != nil && importedVault != nil && curVault.ID != "" && importedVault.ID != "" && curVault.ID != importedVault.ID {
+		return 0, 0, encrypted, fmt.Errorf("backup belongs to a different encryption vault")
+	}
+
+	merged, _ := index.MergeSnapshots(nil, curSnap, imported)
+	e.index.FromSnapshot(merged)
+	if err := e.index.SaveNow(); err != nil {
+		return 0, 0, encrypted, err
+	}
+
+	e.mu.Lock()
+	if len(mk) == 32 && importedVault != nil && (importedVault.ID == "" || crypto.FingerprintMatches(mk, importedVault.ID)) {
+		e.cfg.MasterKey = mk
+		e.cfg.ClearUnreadable("masterKeyEnc")
+		if e.tg != nil {
+			e.tg.SetMasterKey(mk)
+		}
+		if curLocked {
+			e.indexLocked = false
+			e.pendingVault = nil
+		}
+		e.saveConfigLocked()
+	}
+	e.mu.Unlock()
+
+	if hasTG {
+		e.scheduleBackup()
+	}
+	st := e.index.Stats()
+	e.Log(fmt.Sprintf("Imported metadata backup (%d files, %d folders%s).", st.Files, st.Dirs, map[bool]string{true: ", encrypted", false: ""}[encrypted]))
+	e.emit()
+	return st.Files, st.Dirs, encrypted, nil
 }
 
 // ---------- Encryption Vault ----------

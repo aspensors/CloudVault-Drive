@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Vet & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -count=1 ./...
+
+  build:
+    name: Cross-compile binaries
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Windows, Linux, and macOS binaries
+        run: |
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -s -w -X cloudvault/internal/engine.AppVersion=ci" -o dist/CloudVault.exe ./cmd/cloudvault
+          GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=ci" -o dist/cloudvault-linux-amd64 ./cmd/cloudvault
+          GOOS=darwin  GOARCH=arm64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=ci" -o dist/cloudvault-darwin-arm64 ./cmd/cloudvault
+          (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-darwin-arm64 > checksums.txt)
+          cat dist/checksums.txt

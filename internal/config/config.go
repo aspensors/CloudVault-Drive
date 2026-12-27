@@ -140,6 +140,9 @@ func (c *Config) Defaults() {
 	if c.Language != "en" {
 		c.Language = "ru"
 	}
+	if c.UpdateRepo == "" {
+		c.UpdateRepo = "aspensors/CloudVault-Drive"
+	}
 }
 
 // EffectiveAPI returns the active Telegram api_id and api_hash, preferring user config

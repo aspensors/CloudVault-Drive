@@ -32,6 +32,13 @@
       vault_title: 'Шифрование (Chunked AES-256-GCM + индекс)',
       vault_desc: 'Шифруются файлы блоками по 1 МБ с проверкой целостности GCM и весь индекс имён файлов в канале.',
       vault_enable: 'Включить шифрование', vault_disable: 'Выключить для новых загрузок', vault_change: 'Сменить пароль',
+      meta_backup_title: 'Резервная копия метаданных Vault и индекса',
+      meta_backup_desc: 'Экспортирует дерево файлов и параметры Vault. Если шифрование включено, файл сохраняется в зашифрованном конверте AES-256-GCM (без открытых имён) — без пароля его невозможно расшифровать.',
+      meta_export: 'Экспортировать метаданные', meta_import: 'Импортировать из файла',
+      meta_import_unlock: 'Расшифровать и импортировать',
+      preflight_title: 'Проверка готовности (чего не хватает)', preflight_refresh: 'Перепроверить',
+      preflight_download: 'Скачать', rclone_missing_title: 'rclone не найден',
+      rclone_missing_desc: 'Установите rclone в PATH или папку deps/ рядом с приложением, чтобы монтировать виртуальный диск.',
       storage_opts: 'Диск, кэш и автозапуск', opt_automount: 'Подключать диск при входе',
       opt_autostart: 'Запускать вместе с ОС', opt_thumbs: 'Прогрев миниатюр (native COM)',
       opt_tg_folder: 'Папка чатов «CloudVault» в Telegram',
@@ -73,6 +80,13 @@
       vault_title: 'Encryption (Chunked AES-256-GCM + Index)',
       vault_desc: 'Encrypts both file chunks (1 MiB AEAD frames) and the entire filename index inside Telegram.',
       vault_enable: 'Enable encryption', vault_disable: 'Turn off for new uploads', vault_change: 'Change password',
+      meta_backup_title: 'Vault & Index Metadata Backup',
+      meta_backup_desc: 'Exports the file tree and Vault parameters. When encryption is enabled, it saves an AES-256-GCM encrypted envelope (no plaintext names) — it cannot be decrypted without your password.',
+      meta_export: 'Export metadata', meta_import: 'Import from file',
+      meta_import_unlock: 'Decrypt & import',
+      preflight_title: 'First-Run Checklist (What Is Missing)', preflight_refresh: 'Re-check',
+      preflight_download: 'Download', rclone_missing_title: 'rclone not found',
+      rclone_missing_desc: 'Install rclone on PATH or in the deps/ folder next to the app to mount the virtual drive.',
       storage_opts: 'Drive, Cache & Startup', opt_automount: 'Auto-mount on sign-in',
       opt_autostart: 'Launch at OS login', opt_thumbs: 'Thumbnail warm-up (native COM)',
       opt_tg_folder: 'Dedicated "CloudVault" chat folder in Telegram',
@@ -96,6 +110,7 @@
   let loadedDialogs = [];
   let settingsDirty = false;
   let syncDirty = false;
+  let pendingBackupEnvelope = '';
 
   const fmtBytes = (b) => {
     if (!b) return '0 B';
@@ -206,6 +221,7 @@
         post('/api/auth/qr/start');
       }
       if (s.status === 'waiting-qr') qrRequested = true;
+      renderPreflight(s.preflight || [], s.os);
       return;
     }
 
@@ -214,6 +230,7 @@
     showTab(activeTab);
 
     $('unlockIndexCard').classList.toggle('hidden', !s.needsIndexUnlock);
+    $('rcloneWarn').classList.toggle('hidden', s.rcloneOk);
     $('driverWarn').classList.toggle('hidden', s.os !== 'windows' || s.driverOk);
 
     const m = s.mounted;
@@ -285,6 +302,7 @@
     $('vaultActiveBox').classList.toggle('hidden', !v.enabled);
     $('vaultUnlockBox').classList.toggle('hidden', !v.needsPassword);
     $('vaultChangeBox').classList.toggle('hidden', !v.unlocked || !v.exists);
+    $('btnExportBackup').disabled = !!v.needsPassword;
 
     if (!settingsDirty) {
       $('chkAutoMount').checked = !!s.autoMount;
@@ -306,6 +324,103 @@
     $('apiKeyInfo').textContent = `api_id: ${s.apiKey.apiId || '—'} (${s.apiKey.source})`;
 
     $('logView').textContent = (s.log || []).join('\n');
+  }
+
+  function preflightCopy(item, osName) {
+    const ru = lang === 'ru';
+    switch (item.id) {
+      case 'rclone':
+        return {
+          title: 'rclone',
+          desc: item.ok
+            ? (ru ? 'Найден — готов к монтированию' : 'Found — ready to mount')
+            : (ru ? 'Нужен для монтирования диска (в PATH или deps/)' : 'Required to mount the drive (PATH or deps/)'),
+          btn: ru ? 'Скачать' : 'Download',
+          target: 'rclone',
+        };
+      case 'driver':
+        if (osName === 'windows') {
+          return {
+            title: 'WinFsp',
+            desc: item.ok
+              ? (ru ? 'Установлен — без лимита 50 МБ' : 'Installed — no 50 MB limit')
+              : (ru ? 'Нужен для файлов крупнее 50 МБ на Windows' : 'Required for files over 50 MB on Windows'),
+            btn: ru ? 'Установить' : 'Install',
+            action: 'install-winfsp',
+          };
+        }
+        return {
+          title: osName === 'darwin' ? 'macFUSE' : 'FUSE3',
+          desc: item.ok
+            ? (ru ? 'Драйвер ФС найден' : 'FUSE driver available')
+            : (ru ? 'Установите драйвер FUSE для монтирования' : 'Install FUSE driver to mount'),
+          btn: ru ? 'Подробнее' : 'Details',
+          target: 'fuse',
+        };
+      case 'webview2':
+        return {
+          title: 'WebView2 Runtime',
+          desc: item.ok
+            ? (ru ? 'Доступно нативное окно приложения' : 'Native desktop window available')
+            : (ru ? 'Необязательно: без него откроется браузер' : 'Optional: browser fallback is used without it'),
+          btn: ru ? 'Скачать' : 'Download',
+          target: 'webview2',
+        };
+      default:
+        return {
+          title: 'Telegram api_id / api_hash',
+          desc: item.ok
+            ? (ru ? 'Ключ настроен' : 'App key configured')
+            : (ru ? 'Получите на my.telegram.org и введите выше' : 'Get it at my.telegram.org and enter it above'),
+          btn: ru ? 'Открыть' : 'Open',
+          target: 'telegram',
+        };
+    }
+  }
+
+  function renderPreflight(items, osName) {
+    const card = $('preflightLoginCard');
+    const list = $('preflightLoginList');
+    if (!items.length || items.every((i) => i.ok)) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    list.textContent = '';
+    for (const item of items) {
+      const info = preflightCopy(item, osName);
+      const row = document.createElement('div');
+      row.className = 'preflight-row';
+      const left = document.createElement('div');
+      left.className = 'preflight-left';
+      const badge = document.createElement('div');
+      badge.className = 'pf-badge ' + (item.ok ? 'ok' : (item.required ? 'miss' : 'opt'));
+      badge.textContent = item.ok ? '✓' : (item.required ? '!' : 'i');
+      const txt = document.createElement('div');
+      const title = document.createElement('div');
+      title.textContent = info.title;
+      const desc = document.createElement('div');
+      desc.className = 'muted small';
+      desc.textContent = info.desc;
+      txt.append(title, desc);
+      left.append(badge, txt);
+      row.appendChild(left);
+      if (!item.ok) {
+        const btn = document.createElement('button');
+        btn.className = 'btn ghost sm';
+        btn.textContent = info.btn;
+        btn.addEventListener('click', async () => {
+          if (info.action === 'install-winfsp') {
+            const r = await post('/api/install-winfsp');
+            if (!r.ok) post('/api/preflight/open', { target: 'winfsp' });
+          } else {
+            post('/api/preflight/open', { target: info.target });
+          }
+        });
+        row.appendChild(btn);
+      }
+      list.appendChild(row);
+    }
   }
 
   function renderTransfers(list) {
@@ -460,6 +575,90 @@
   $('btnUnmount').addEventListener('click', () => post('/api/unmount'));
   $('btnOpenDrive').addEventListener('click', () => post('/api/open-drive'));
   $('btnInstallWinfsp').addEventListener('click', () => post('/api/install-winfsp'));
+  $('btnPreflightRefresh').addEventListener('click', () => post('/api/preflight/refresh'));
+  $('btnOpenRclone').addEventListener('click', () => post('/api/preflight/open', { target: 'rclone' }));
+  $('btnRcloneRecheck').addEventListener('click', () => post('/api/preflight/refresh'));
+
+  async function submitBackupImport(envelope, password) {
+    const r = await fetch('/api/backup/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelope, password: password || '' }),
+    });
+    const j = await r.json();
+    if (j.ok) {
+      pendingBackupEnvelope = '';
+      $('inBackupImportPw').value = '';
+      $('backupImportPwBox').classList.add('hidden');
+      const kind = j.data.encrypted ? (lang === 'ru' ? 'зашифрованный' : 'encrypted') : (lang === 'ru' ? 'обычный' : 'unencrypted');
+      toast(lang === 'ru'
+        ? `Импортировано (${kind}): ${j.data.files} файлов, ${j.data.dirs} папок`
+        : `Imported (${kind}): ${j.data.files} files, ${j.data.dirs} folders`);
+      return;
+    }
+    if (j.needsPassword) {
+      pendingBackupEnvelope = envelope;
+      $('backupImportPwBox').classList.remove('hidden');
+      $('inBackupImportPw').focus();
+      toast(lang === 'ru' ? 'Введите пароль от зашифрованного бэкапа' : 'Enter the encrypted backup password', true);
+      return;
+    }
+    toast(j.error || 'Import failed', true);
+  }
+
+  $('btnExportBackup').addEventListener('click', async () => {
+    try {
+      const r = await fetch('/api/backup/export');
+      if (!r.ok) {
+        let msg = 'Export failed';
+        try { const j = await r.json(); if (j.error) msg = j.error; } catch (_) {}
+        toast(msg, true);
+        return;
+      }
+      const disp = r.headers.get('Content-Disposition') || '';
+      const m = disp.match(/filename="([^"]+)"/);
+      const fname = m ? m[1] : 'cloudvault-metadata.json';
+      const encrypted = r.headers.get('X-CloudVault-Encrypted') === 'true';
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(encrypted
+        ? (lang === 'ru' ? 'Экспортирован зашифрованный бэкап (не теряйте пароль!)' : 'Encrypted backup exported (keep your password safe!)')
+        : (lang === 'ru' ? 'Экспортирован бэкап метаданных' : 'Metadata backup exported'));
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+  $('btnImportBackup').addEventListener('click', () => {
+    $('inImportFile').value = '';
+    $('inImportFile').click();
+  });
+  $('inImportFile').addEventListener('change', async () => {
+    const file = $('inImportFile').files && $('inImportFile').files[0];
+    if (!file) return;
+    if (file.size > 30 * 1024 * 1024) {
+      toast(lang === 'ru' ? 'Файл бэкапа слишком большой (>30 МБ)' : 'Backup file too large (>30 MB)', true);
+      return;
+    }
+    const text = await file.text();
+    await submitBackupImport(text, '');
+  });
+  $('btnBackupImportUnlock').addEventListener('click', async () => {
+    if (!pendingBackupEnvelope) return;
+    await submitBackupImport(pendingBackupEnvelope, $('inBackupImportPw').value);
+  });
+  $('btnBackupImportCancel').addEventListener('click', () => {
+    pendingBackupEnvelope = '';
+    $('inBackupImportPw').value = '';
+    $('backupImportPwBox').classList.add('hidden');
+  });
+
   $('btnBackup').addEventListener('click', async () => {
     const r = await post('/api/backup');
     if (r.ok) toast(lang === 'ru' ? 'Индекс сохранён в Telegram' : 'Index backed up');

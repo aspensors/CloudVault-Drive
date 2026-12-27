@@ -172,16 +172,7 @@ func (m *Mounter) Mount(ctx context.Context, opts Options) (*MountInfo, error) {
 	return m.mountRclone(ctx, rcloneBin, mp, mp, opts)
 }
 
-func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string, opts Options) (*MountInfo, error) {
-	cacheDir := m.CacheDir()
-	tmpDir := filepath.Join(cacheDir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-		return nil, err
-	}
-	emptyConf := filepath.Join(cacheDir, "rclone-empty.conf")
-	if _, err := os.Stat(emptyConf); err != nil {
-		_ = os.WriteFile(emptyConf, []byte{}, 0o600)
-	}
+func buildRcloneArgsAndEnv(mountArg, cacheDir, tmpDir, emptyConf string, opts Options, rcPort int, rcUser, rcPass string) ([]string, []string) {
 	label := opts.Label
 	if label == "" {
 		label = "CloudVault"
@@ -189,7 +180,6 @@ func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string,
 	args := []string{
 		"mount", ":webdav:", mountArg,
 		fmt.Sprintf("--webdav-url=http://127.0.0.1:%d/", opts.Port),
-		"--webdav-bearer-token=" + opts.Token,
 		"--webdav-vendor=other",
 		"--temp-dir=" + tmpDir,
 		"--vfs-read-chunk-size=16M",
@@ -225,17 +215,40 @@ func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string,
 		args = append(args, "--vfs-cache-mode=off")
 	}
 
-	var rcURL, rcAuth string
+	env := append(os.Environ(), "TMPDIR="+tmpDir, "TEMP="+tmpDir, "TMP="+tmpDir)
+	if opts.Token != "" {
+		env = append(env, "RCLONE_WEBDAV_BEARER_TOKEN="+opts.Token)
+	}
+	if opts.UseCache && rcPort > 0 && rcPass != "" {
+		args = append(args, "--rc", fmt.Sprintf("--rc-addr=127.0.0.1:%d", rcPort))
+		env = append(env, "RCLONE_RC_USER="+rcUser, "RCLONE_RC_PASS="+rcPass)
+	}
+	return args, env
+}
+
+func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string, opts Options) (*MountInfo, error) {
+	cacheDir := m.CacheDir()
+	tmpDir := filepath.Join(cacheDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	emptyConf := filepath.Join(cacheDir, "rclone-empty.conf")
+	if _, err := os.Stat(emptyConf); err != nil {
+		_ = os.WriteFile(emptyConf, []byte{}, 0o600)
+	}
+
+	var rcPort int
+	var rcUser, rcPass, rcURL, rcAuth string
 	if opts.UseCache {
-		rcPort, err := freeLoopbackPort()
-		if err == nil {
-			rcUser := "cloudvault"
-			rcPass := config.RandomHex(16)
-			args = append(args, "--rc", fmt.Sprintf("--rc-addr=127.0.0.1:%d", rcPort), "--rc-user="+rcUser, "--rc-pass="+rcPass)
+		if p, err := freeLoopbackPort(); err == nil {
+			rcPort = p
+			rcUser = "cloudvault"
+			rcPass = config.RandomHex(16)
 			rcURL = fmt.Sprintf("http://127.0.0.1:%d", rcPort)
 			rcAuth = "Basic " + base64.StdEncoding.EncodeToString([]byte(rcUser+":"+rcPass))
 		}
 	}
+	args, env := buildRcloneArgsAndEnv(mountArg, cacheDir, tmpDir, emptyConf, opts, rcPort, rcUser, rcPass)
 
 	modeDesc := "(direct upload, no disk cache)"
 	if opts.UseCache {
@@ -244,7 +257,7 @@ func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string,
 	m.logFn(fmt.Sprintf("Mounting with rclone at %s %s", mountArg, modeDesc))
 
 	cmd := exec.Command(bin, args...)
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TEMP="+tmpDir, "TMP="+tmpDir)
+	cmd.Env = env
 	hideWindow(cmd)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
@@ -444,7 +457,7 @@ func hasDirtyMeta(dir string) bool {
 			return nil
 		}
 		b, rerr := os.ReadFile(p)
-		if rerr == nil && bytes.Contains(b, []byte(`"Dirty": true`)) || bytes.Contains(b, []byte(`"Dirty":true`)) {
+		if rerr == nil && (bytes.Contains(b, []byte(`"Dirty": true`)) || bytes.Contains(b, []byte(`"Dirty":true`))) {
 			dirty = true
 		}
 		return nil

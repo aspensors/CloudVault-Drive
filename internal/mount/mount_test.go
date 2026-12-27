@@ -6,9 +6,12 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -183,6 +186,72 @@ func TestCleanOldCacheSkipsDirty(t *testing.T) {
 	}
 }
 
+func TestHasDirtyMetaVariants(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"spaced-true", `{"Dirty": true}`, true},
+		{"compact-true", `{"Dirty":true}`, true},
+		{"false", `{"Dirty": false}`, false},
+		{"empty", `{}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			if err := os.WriteFile(filepath.Join(d, "item.meta"), []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := hasDirtyMeta(d); got != tc.want {
+				t.Fatalf("hasDirtyMeta(%q) = %v, want %v", tc.content, got, tc.want)
+			}
+		})
+	}
+	if got := hasDirtyMeta(filepath.Join(t.TempDir(), "does-not-exist")); got {
+		t.Fatalf("hasDirtyMeta(missing) = true, want false")
+	}
+}
+
+func TestBuildRcloneArgsAndEnvHidesSecrets(t *testing.T) {
+	token := "secret-bearer-token-value"
+	rcUser := "secret-rc-user"
+	rcPass := "secret-rc-password"
+
+	args, env := buildRcloneArgsAndEnv("T:", "/cache", "/cache/tmp", "/cache/empty.conf", Options{
+		Port:        12345,
+		Token:       token,
+		Label:       "CloudVault",
+		UseCache:    true,
+		CacheSizeGB: 5,
+	}, 54321, rcUser, rcPass)
+
+	for _, a := range args {
+		if strings.Contains(a, token) || strings.Contains(a, rcPass) || strings.Contains(a, rcUser) {
+			t.Fatalf("secret leaked into rclone CLI arg: %q", a)
+		}
+		if strings.HasPrefix(a, "--webdav-bearer-token") || strings.HasPrefix(a, "--rc-pass") || strings.HasPrefix(a, "--rc-user") {
+			t.Fatalf("secret flag present in rclone CLI args: %q", a)
+		}
+	}
+
+	envMap := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["RCLONE_WEBDAV_BEARER_TOKEN"] != token {
+		t.Fatalf("missing or wrong RCLONE_WEBDAV_BEARER_TOKEN")
+	}
+	if envMap["RCLONE_RC_USER"] != rcUser {
+		t.Fatalf("missing or wrong RCLONE_RC_USER")
+	}
+	if envMap["RCLONE_RC_PASS"] != rcPass {
+		t.Fatalf("missing or wrong RCLONE_RC_PASS")
+	}
+}
+
 func TestRealDriveMountRoundTrip(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows real WinFsp mount test")
@@ -228,6 +297,18 @@ func TestRealDriveMountRoundTrip(t *testing.T) {
 		t.Fatalf("Mount failed: %v", err)
 	}
 	defer m.Unmount()
+
+	if m.cmd != nil && m.cmd.Process != nil {
+		psCmd := fmt.Sprintf("(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine", m.cmd.Process.Pid)
+		out, perr := exec.Command("powershell", "-NoProfile", "-Command", psCmd).Output()
+		if perr != nil {
+			t.Fatalf("failed to inspect rclone CommandLine: %v", perr)
+		}
+		cmdLine := string(out)
+		if strings.Contains(cmdLine, tok) || strings.Contains(cmdLine, "webdav-bearer-token") {
+			t.Fatalf("bearer token leaked in live rclone CommandLine: %s", cmdLine)
+		}
+	}
 
 	driveRoot := info.Target + `:\`
 	testDir := filepath.Join(driveRoot, "Projects")
@@ -290,4 +371,91 @@ func TestRealDriveMountRoundTrip(t *testing.T) {
 		t.Fatalf("Remove on drive failed: %v", err)
 	}
 	t.Log(fmt.Sprintf("LIVE WinFsp + rclone + AEAD mount verified on %s:", info.Target))
+}
+
+func TestRealDriveCacheRCAuthFromEnv(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows real WinFsp mount test")
+	}
+	if os.Getenv("CLOUDVAULT_TEST_MOUNT") != "1" {
+		t.Skip("set CLOUDVAULT_TEST_MOUNT=1 to mount a live WinFsp drive")
+	}
+	rclonePath := filepath.Join("..", "..", "deps", "rclone.exe")
+	if _, err := os.Stat(rclonePath); err != nil {
+		t.Skip("deps/rclone.exe missing")
+	}
+	if !NativeDriverInstalled() {
+		t.Skip("WinFsp not installed")
+	}
+	free := FreeLetters("")
+	if len(free) == 0 {
+		t.Skip("no free drive letters")
+	}
+	letter := free[len(free)-1]
+
+	idx := index.NewStore("")
+	back := &ramStorage{nextID: 1, blobs: map[int][]byte{}}
+	tok := config.RandomHex(24)
+	srv := webdav.NewServer(idx, back, tok, "cv", config.RandomHex(16), webdav.Hooks{}, nil, nil)
+	port, err := srv.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	m := NewMounter(rclonePath, t.TempDir(), func(s string) { t.Log(s) })
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	info, err := m.Mount(ctx, Options{Letter: letter, Port: port, Token: tok, Label: "CloudVaultRCTest", UseCache: true, CacheSizeGB: 1})
+	if err != nil {
+		t.Fatalf("Mount (cache mode) failed: %v", err)
+	}
+	defer m.Unmount()
+
+	if m.rcURL == "" || m.rcAuth == "" {
+		t.Fatal("expected RC URL and auth header in cache mode")
+	}
+	if m.cmd != nil && m.cmd.Process != nil {
+		psCmd := fmt.Sprintf("(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine", m.cmd.Process.Pid)
+		out, perr := exec.Command("powershell", "-NoProfile", "-Command", psCmd).Output()
+		if perr != nil {
+			t.Fatalf("failed to inspect rclone CommandLine: %v", perr)
+		}
+		cmdLine := string(out)
+		if strings.Contains(cmdLine, tok) || strings.Contains(cmdLine, "rc-pass") || strings.Contains(cmdLine, "rc-user") || strings.Contains(cmdLine, "webdav-bearer-token") {
+			t.Fatalf("secret leaked in live rclone CommandLine: %s", cmdLine)
+		}
+	}
+
+	// Unauthenticated request must be rejected (proves RCLONE_RC_USER/PASS are enforced).
+	unauthReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, m.rcURL+"/vfs/queue", bytes.NewReader([]byte("{}")))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	unauthResp, err := client.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth RC probe failed: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated RC request, got %d", unauthResp.StatusCode)
+	}
+
+	// Authenticated request must succeed.
+	authReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, m.rcURL+"/vfs/queue", bytes.NewReader([]byte("{}")))
+	authReq.Header.Set("Content-Type", "application/json")
+	authReq.Header.Set("Authorization", m.rcAuth)
+	authResp, err := client.Do(authReq)
+	if err != nil {
+		t.Fatalf("auth RC probe failed: %v", err)
+	}
+	_ = authResp.Body.Close()
+	if authResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated RC request, got %d", authResp.StatusCode)
+	}
+
+	// Ensure drive itself works via RCLONE_WEBDAV_BEARER_TOKEN in cache mode too.
+	if _, err := os.ReadDir(info.Target + `:\`); err != nil {
+		t.Fatalf("ReadDir on cached drive failed: %v", err)
+	}
+	t.Logf("LIVE cache mode RC auth via env verified on %s:", info.Target)
 }

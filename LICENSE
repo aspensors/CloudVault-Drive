@@ -19,9 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-Note: CloudVault Drive is an independent clean-room Go rewrite inspired by
-Tele2Drive (https://github.com/dimzfrantic/Tele2Drive) and Xerife TeleDisco
-(https://github.com/XerifeTech-code/xerife-teledisco). Not affiliated with
-Telegram, dimzfrantic, or Xerife Tech.

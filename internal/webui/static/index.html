@@ -107,6 +107,14 @@
 
         <div id="loginErr" class="error-box hidden"></div>
       </div>
+
+      <div id="preflightLoginCard" class="card preflight-card hidden">
+        <div class="card-head">
+          <h2 data-i18n="preflight_title">Проверка готовности (чего не хватает)</h2>
+          <button class="btn ghost sm" id="btnPreflightRefresh" data-i18n="preflight_refresh">Перепроверить</button>
+        </div>
+        <div id="preflightLoginList" class="preflight-list"></div>
+      </div>
     </section>
 
     <!-- DRIVE -->
@@ -117,6 +125,15 @@
         <div class="inline-form">
           <input id="inUnlockIndexPw" type="password" placeholder="••••••••">
           <button class="btn primary" id="btnUnlockIndex" data-i18n="unlock">Разблокировать</button>
+        </div>
+      </div>
+
+      <div id="rcloneWarn" class="card warn-card hidden">
+        <h2 data-i18n="rclone_missing_title">rclone не найден</h2>
+        <p class="muted" data-i18n="rclone_missing_desc">Установите rclone в PATH или папку deps/ рядом с приложением, чтобы монтировать виртуальный диск.</p>
+        <div class="btn-row">
+          <button class="btn primary sm" id="btnOpenRclone" data-i18n="preflight_download">Скачать</button>
+          <button class="btn ghost sm" id="btnRcloneRecheck" data-i18n="preflight_refresh">Перепроверить</button>
         </div>
       </div>
 
@@ -218,6 +235,19 @@
           <input id="inVaultCur" type="password" placeholder="Текущий пароль">
           <input id="inVaultNew" type="password" placeholder="Новый пароль">
           <button class="btn ghost" id="btnVaultChange" data-i18n="vault_change">Сменить пароль</button>
+        </div>
+        <hr class="sep">
+        <h3 data-i18n="meta_backup_title">Резервная копия метаданных Vault и индекса</h3>
+        <p class="muted small" data-i18n="meta_backup_desc">Экспортирует дерево файлов и параметры Vault. Если шифрование включено, файл сохраняется в зашифрованном конверте AES-256-GCM (без открытых имён) — без пароля его невозможно расшифровать.</p>
+        <div class="btn-row">
+          <button class="btn ghost" id="btnExportBackup" data-i18n="meta_export">Экспортировать метаданные</button>
+          <button class="btn ghost" id="btnImportBackup" data-i18n="meta_import">Импортировать из файла</button>
+          <input id="inImportFile" type="file" accept=".json" class="hidden">
+        </div>
+        <div id="backupImportPwBox" class="inline-form hidden">
+          <input id="inBackupImportPw" type="password" placeholder="Пароль от бэкапа">
+          <button class="btn primary" id="btnBackupImportUnlock" data-i18n="meta_import_unlock">Расшифровать и импортировать</button>
+          <button class="btn ghost" id="btnBackupImportCancel" data-i18n="cancel">Отмена</button>
         </div>
       </div>
 

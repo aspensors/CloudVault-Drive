@@ -1,6 +1,8 @@
 package webui
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -71,8 +73,42 @@ func TestWebUISecurityAndEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || strings.Contains(string(stateBody), "apiHash") || strings.Contains(string(stateBody), "masterKey") {
 		t.Fatalf("unexpected /api/state response: status=%d body=%s", resp.StatusCode, stateBody)
 	}
+	if !strings.Contains(string(stateBody), `"preflight"`) {
+		t.Fatalf("expected preflight field in /api/state: %s", stateBody)
+	}
 
-	// 5. Cross-origin Origin header must be blocked (anti-CSRF).
+	// 5. Export & import backup endpoints.
+	resp, err = client.Get(base + "/api/backup/export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Disposition"), "cloudvault-metadata-") {
+		t.Fatalf("unexpected export response: status=%d disp=%q", resp.StatusCode, resp.Header.Get("Content-Disposition"))
+	}
+	impPayload, _ := json.Marshal(map[string]string{"envelope": string(expBody)})
+	resp, err = client.Post(base+"/api/backup/import", "application/json", bytes.NewReader(impPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	impResp, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(impResp), `"ok":true`) {
+		t.Fatalf("unexpected import response: status=%d body=%s", resp.StatusCode, impResp)
+	}
+
+	// 6. Preflight open rejects unknown targets (allowlist only).
+	resp, err = client.Post(base+"/api/preflight/open", "application/json", strings.NewReader(`{"target":"https://evil.example"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for disallowed preflight target, got %d", resp.StatusCode)
+	}
+
+	// 7. Cross-origin Origin header must be blocked (anti-CSRF).
 	req, _ := http.NewRequest("GET", base+"/api/state", nil)
 	req.Header.Set("Origin", "https://evil.example")
 	resp, err = client.Do(req)

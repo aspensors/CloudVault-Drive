@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"cloudvault/internal/config"
+	"cloudvault/internal/crypto"
 	"cloudvault/internal/engine"
 )
 
@@ -246,6 +248,76 @@ func (s *Server) Start() (string, error) {
 			writeErr(w, err)
 			return
 		}
+		writeOK(w, true)
+	}))
+	mux.HandleFunc("/api/backup/export", s.requireAPI(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		name, data, encrypted, err := s.engine.ExportMetadata()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":            false,
+				"error":         err.Error(),
+				"needsPassword": errors.Is(err, crypto.ErrVaultLocked),
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-CloudVault-Encrypted", fmt.Sprintf("%t", encrypted))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}))
+	mux.HandleFunc("/api/backup/import", s.requireAPI(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+		var body struct {
+			Envelope string `json:"envelope"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if strings.TrimSpace(body.Envelope) == "" {
+			writeErr(w, fmt.Errorf("empty backup file"))
+			return
+		}
+		files, dirs, encrypted, err := s.engine.ImportMetadata([]byte(body.Envelope), body.Password)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":            false,
+				"error":         err.Error(),
+				"needsPassword": errors.Is(err, crypto.ErrVaultLocked),
+			})
+			return
+		}
+		writeOK(w, map[string]any{"files": files, "dirs": dirs, "encrypted": encrypted})
+	}))
+	mux.HandleFunc("/api/preflight/refresh", s.requirePOST(func(w http.ResponseWriter, r *http.Request) {
+		s.engine.RefreshPreflight()
+		writeOK(w, s.engine.State().Preflight)
+	}))
+	mux.HandleFunc("/api/preflight/open", s.requirePOST(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Target string `json:"target"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, err)
+			return
+		}
+		u, ok := preflightURL(body.Target)
+		if !ok {
+			writeErr(w, fmt.Errorf("unknown dependency target"))
+			return
+		}
+		openBrowserURL(u)
 		writeOK(w, true)
 	}))
 	mux.HandleFunc("/api/sync/save", s.requirePOST(func(w http.ResponseWriter, r *http.Request) {
@@ -552,6 +624,26 @@ func OpenAppWindow(targetURL string) {
 		}
 	}
 	openBrowserURL(targetURL)
+}
+
+func preflightURL(target string) (string, bool) {
+	switch target {
+	case "rclone":
+		return "https://rclone.org/downloads/", true
+	case "winfsp":
+		return "https://github.com/winfsp/winfsp/releases", true
+	case "webview2":
+		return "https://developer.microsoft.com/en-us/microsoft-edge/webview2/", true
+	case "fuse":
+		if runtime.GOOS == "darwin" {
+			return "https://osxfuse.github.io/", true
+		}
+		return "https://github.com/libfuse/libfuse", true
+	case "telegram":
+		return "https://my.telegram.org", true
+	default:
+		return "", false
+	}
 }
 
 func openBrowserURL(targetURL string) {
