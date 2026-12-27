@@ -58,6 +58,7 @@ type Mounter struct {
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
+	jobClose func()
 	mode    string
 	target  string
 	rcURL   string
@@ -264,6 +265,7 @@ func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string,
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	jobClose := attachKillOnClose(cmd)
 
 	var errMu sync.Mutex
 	lastErr := ""
@@ -289,6 +291,7 @@ func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string,
 	exitCh := make(chan error, 1)
 	m.mu.Lock()
 	m.cmd = cmd
+	m.jobClose = jobClose
 	m.mode = "rclone"
 	m.target = target
 	m.rcURL = rcURL
@@ -301,14 +304,19 @@ func (m *Mounter) mountRclone(ctx context.Context, bin, target, mountArg string,
 		m.mu.Lock()
 		unexpected := m.cmd == cmd
 		cb := m.onExit
+		jc := m.jobClose
 		if unexpected {
 			m.cmd = nil
+			m.jobClose = nil
 			m.mode = ""
 			m.target = ""
 			m.rcURL = ""
 			m.rcAuth = ""
 		}
 		m.mu.Unlock()
+		if unexpected && jc != nil {
+			jc()
+		}
 		m.logFn(fmt.Sprintf("rclone exited (%v)", err))
 		if unexpected && cb != nil {
 			cb(err)
@@ -406,9 +414,11 @@ func (m *Mounter) CancelQueued(relPath string) error {
 func (m *Mounter) Unmount() error {
 	m.mu.Lock()
 	cmd := m.cmd
+	jc := m.jobClose
 	mode := m.mode
 	target := m.target
 	m.cmd = nil
+	m.jobClose = nil
 	m.mode = ""
 	m.target = ""
 	m.rcURL = ""
@@ -421,6 +431,9 @@ func (m *Mounter) Unmount() error {
 	if cmd != nil && cmd.Process != nil {
 		platformUnmount(target)
 		_ = killProcessTree(cmd)
+	}
+	if jc != nil {
+		jc()
 	}
 	return nil
 }

@@ -1783,6 +1783,61 @@ func (t *TelegramClient) fetchDialogs(ctx context.Context) (*dialogBundle, error
 	}
 }
 
+func nextDialogOffset(dialogs []tg.DialogClass, users []tg.UserClass, chats []tg.ChatClass, msgs []tg.MessageClass) (offsetDate, offsetID int, offsetPeer tg.InputPeerClass, ok bool) {
+	if len(dialogs) == 0 {
+		return 0, 0, nil, false
+	}
+	last, isDlg := dialogs[len(dialogs)-1].(*tg.Dialog)
+	if !isDlg || last.TopMessage <= 0 || last.Peer == nil {
+		return 0, 0, nil, false
+	}
+	for _, mc := range msgs {
+		switch m := mc.(type) {
+		case *tg.Message:
+			if m.ID == last.TopMessage {
+				offsetDate = m.Date
+			}
+		case *tg.MessageService:
+			if m.ID == last.TopMessage {
+				offsetDate = m.Date
+			}
+		}
+		if offsetDate > 0 {
+			break
+		}
+	}
+	if offsetDate <= 0 {
+		return 0, 0, nil, false
+	}
+	switch p := last.Peer.(type) {
+	case *tg.PeerUser:
+		for _, uc := range users {
+			if u, okU := uc.(*tg.User); okU && u.ID == p.UserID {
+				offsetPeer = &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
+				break
+			}
+		}
+	case *tg.PeerChat:
+		for _, cc := range chats {
+			if g, okG := cc.(*tg.Chat); okG && g.ID == p.ChatID {
+				offsetPeer = &tg.InputPeerChat{ChatID: g.ID}
+				break
+			}
+		}
+	case *tg.PeerChannel:
+		for _, cc := range chats {
+			if ch, okC := cc.(*tg.Channel); okC && ch.ID == p.ChannelID {
+				offsetPeer = &tg.InputPeerChannel{ChannelID: ch.ID, AccessHash: ch.AccessHash}
+				break
+			}
+		}
+	}
+	if offsetPeer == nil {
+		return 0, 0, nil, false
+	}
+	return offsetDate, last.TopMessage, offsetPeer, true
+}
+
 func (t *TelegramClient) fetchDialogsUncached(ctx context.Context) (*dialogBundle, error) {
 	bundle := &dialogBundle{}
 	seenCh := map[int64]struct{}{}
@@ -1791,7 +1846,14 @@ func (t *TelegramClient) fetchDialogsUncached(ctx context.Context) (*dialogBundl
 	for _, folderID := range []int{0, 1} {
 		var offsetDate, offsetID int
 		var offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
-		for page := 0; page < 20; page++ {
+		for page := 0; page < 10; page++ {
+			if page > 0 {
+				select {
+				case <-time.After(150 * time.Millisecond):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			req := &tg.MessagesGetDialogsRequest{
 				OffsetDate: offsetDate,
 				OffsetID:   offsetID,
@@ -1807,12 +1869,14 @@ func (t *TelegramClient) fetchDialogsUncached(ctx context.Context) (*dialogBundl
 				return nil, err
 			}
 			var chats []tg.ChatClass
+			var users []tg.UserClass
+			var msgs []tg.MessageClass
 			var dialogs []tg.DialogClass
 			switch r := res.(type) {
 			case *tg.MessagesDialogs:
-				chats, dialogs = r.Chats, r.Dialogs
+				chats, users, msgs, dialogs = r.Chats, r.Users, r.Messages, r.Dialogs
 			case *tg.MessagesDialogsSlice:
-				chats, dialogs = r.Chats, r.Dialogs
+				chats, users, msgs, dialogs = r.Chats, r.Users, r.Messages, r.Dialogs
 			}
 			for _, c := range chats {
 				switch obj := c.(type) {
@@ -1831,13 +1895,11 @@ func (t *TelegramClient) fetchDialogsUncached(ctx context.Context) (*dialogBundl
 			if len(dialogs) < 100 {
 				break
 			}
-			last, ok := dialogs[len(dialogs)-1].(*tg.Dialog)
-			if !ok {
+			nextDate, nextID, nextPeer, ok := nextDialogOffset(dialogs, users, chats, msgs)
+			if !ok || (nextDate == offsetDate && nextID == offsetID) {
 				break
 			}
-			offsetID = last.TopMessage
-			offsetDate = 0
-			offsetPeer = &tg.InputPeerEmpty{}
+			offsetDate, offsetID, offsetPeer = nextDate, nextID, nextPeer
 		}
 	}
 	return bundle, nil

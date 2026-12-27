@@ -49,6 +49,8 @@ func FreeLetters(_ string) []string { return nil }
 
 func hideWindow(_ *exec.Cmd) {}
 
+func attachKillOnClose(_ *exec.Cmd) func() { return func() {} }
+
 func (m *Mounter) mountNetUse(_ context.Context, _ string, _ int) (*MountInfo, error) {
 	return nil, fmt.Errorf("net use is Windows-only")
 }
