@@ -1,0 +1,150 @@
+//go:build windows
+
+package mount
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const createNoWindow = 0x08000000
+
+// NativeDriverInstalled checks whether WinFsp is installed.
+func NativeDriverInstalled() bool {
+	candidates := []string{
+		`C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll`,
+		`C:\Program Files\WinFsp\bin\winfsp-x64.dll`,
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// DriveExists checks drive accessibility asynchronously with a timeout so serving goroutines never deadlock.
+func DriveExists(letter string) bool {
+	l := cleanLetter(letter)
+	ch := make(chan bool, 1)
+	go func() {
+		_, err := os.Stat(l + `:\`)
+		if err == nil {
+			ch <- true
+			return
+		}
+		ch <- !os.IsNotExist(err)
+	}()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(3 * time.Second):
+		return true
+	}
+}
+
+func isMountedTarget(letter string) bool {
+	return DriveExists(letter)
+}
+
+// FreeLetters returns unused drive letters D..Z.
+func FreeLetters(skip string) []string {
+	skip = strings.ToUpper(skip)
+	var letters []string
+	used := make([]bool, 23)
+	var wg sync.WaitGroup
+	for i := 0; i < 23; i++ {
+		l := string(rune('D' + i))
+		if l == skip {
+			used[i] = true
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, dr string) {
+			defer wg.Done()
+			used[idx] = DriveExists(dr)
+		}(i, l)
+	}
+	wg.Wait()
+	for i := 0; i < 23; i++ {
+		if !used[i] {
+			letters = append(letters, string(rune('D'+i)))
+		}
+	}
+	return letters
+}
+
+func hideWindow(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+}
+
+func (m *Mounter) mountNetUse(ctx context.Context, letter string, port int) (*MountInfo, error) {
+	_ = exec.CommandContext(ctx, "sc", "start", "WebClient").Run()
+	cmd := exec.CommandContext(ctx, "net", "use", letter+":", fmt.Sprintf("http://127.0.0.1:%d/", port), "/persistent:no")
+	hideWindow(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("native WebDAV mount (net use) failed: %s — install WinFsp for full mode", strings.TrimSpace(string(out)))
+	}
+	m.mu.Lock()
+	m.mode = "netuse"
+	m.target = letter
+	m.mu.Unlock()
+	return &MountInfo{Target: letter, Mode: "netuse"}, nil
+}
+
+func unmountNetUse(letter string) {
+	cmd := exec.Command("net", "use", letter+":", "/delete", "/y")
+	hideWindow(cmd)
+	_ = cmd.Run()
+}
+
+func platformUnmount(_ string) {}
+
+func killProcessTree(cmd *exec.Cmd) error {
+	_ = cmd.Process.Kill()
+	tk := exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
+	hideWindow(tk)
+	return tk.Run()
+}
+
+// InstallWinFsp launches the bundled WinFsp MSI installer interactively (passive UI).
+func InstallWinFsp(msiPath string) error {
+	if NativeDriverInstalled() {
+		return nil
+	}
+	if _, err := os.Stat(msiPath); err != nil {
+		return fmt.Errorf("winfsp.msi not found at %s", msiPath)
+	}
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	msiexec := filepath.Join(sysRoot, "System32", "msiexec.exe")
+	cmd := exec.Command(msiexec, "/i", msiPath, "/passive", "/norestart")
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	if !NativeDriverInstalled() {
+		return fmt.Errorf("WinFsp installation did not complete")
+	}
+	return nil
+}
+
+// OpenInExplorer opens a mounted drive letter or local folder in Windows Explorer.
+func OpenInExplorer(target string) error {
+	p := target
+	if len(p) == 1 {
+		p += `:\`
+	}
+	cmd := exec.Command("explorer.exe", p)
+	return cmd.Start()
+}

@@ -1,0 +1,34 @@
+# Secrets and runtime data
+.env
+.env.local
+*.session
+data/
+dados/
+config.json
+config.json.bak
+local-key.bin
+index.json
+index-base.json
+*.log
+
+# Downloaded external binaries (not committed to git)
+deps/rclone.exe
+deps/rclone
+deps/winfsp.msi
+deps/*.zip
+deps/*.tar.gz
+
+# Build outputs
+dist/
+bin/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+AGENTS.md

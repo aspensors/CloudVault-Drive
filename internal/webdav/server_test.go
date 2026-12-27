@@ -1,0 +1,280 @@
+package webdav
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"cloudvault/internal/config"
+	"cloudvault/internal/crypto"
+	"cloudvault/internal/index"
+	"cloudvault/internal/storage"
+)
+
+type memBackend struct {
+	mu      sync.Mutex
+	nextID  int
+	blobs   map[int][]byte
+	deleted []int
+}
+
+func newMemBackend() *memBackend {
+	return &memBackend{nextID: 1, blobs: map[int][]byte{}}
+}
+
+type memUpload struct {
+	b         *memBackend
+	masterKey []byte
+	enc       *crypto.PartEncryptor
+	buf       bytes.Buffer
+	cancelled bool
+}
+
+func (u *memUpload) Write(p []byte) error {
+	if u.cancelled {
+		return context.Canceled
+	}
+	if u.enc != nil {
+		frames, err := u.enc.Write(p)
+		if err != nil {
+			return err
+		}
+		for _, f := range frames {
+			u.buf.Write(f)
+		}
+		return nil
+	}
+	u.buf.Write(p)
+	return nil
+}
+
+func (u *memUpload) Commit(_ context.Context, _ string) (storage.UploadResult, error) {
+	if u.cancelled {
+		return storage.UploadResult{}, context.Canceled
+	}
+	var meta *crypto.PartCrypto
+	plainSize := int64(u.buf.Len())
+	if u.enc != nil {
+		last, pm, err := u.enc.Close()
+		if err != nil {
+			return storage.UploadResult{}, err
+		}
+		if last != nil {
+			u.buf.Write(last)
+		}
+		meta = pm
+		plainSize = pm.PlainSize
+	}
+	u.b.mu.Lock()
+	id := u.b.nextID
+	u.b.nextID++
+	u.b.blobs[id] = append([]byte(nil), u.buf.Bytes()...)
+	u.b.mu.Unlock()
+	return storage.UploadResult{MsgID: id, PlainSize: plainSize, Crypto: meta}, nil
+}
+
+func (u *memUpload) Cancel() { u.cancelled = true }
+
+func (m *memBackend) NewUpload(req storage.UploadRequest) storage.UploadStream {
+	u := &memUpload{b: m, masterKey: req.MasterKey}
+	if len(req.MasterKey) == 32 {
+		u.enc, _ = crypto.NewPartEncryptor(req.MasterKey)
+	}
+	return u
+}
+
+func (m *memBackend) ReadRange(_ context.Context, part index.PartRef, start, end int64, fn func([]byte) error) error {
+	m.mu.Lock()
+	raw, ok := m.blobs[part.MsgID]
+	m.mu.Unlock()
+	if !ok {
+		return storage.ErrNotFound
+	}
+	if part.Crypto == nil {
+		return fn(raw[start : end+1])
+	}
+	salt, _ := crypto.DecodePartSalt(part.Crypto)
+	aead, _ := crypto.DerivePartAEAD(m.masterKeyForTest(), salt)
+	encStart, encEnd, first, last, err := crypto.EncryptedRangeFor(part.Crypto, start, end)
+	if err != nil {
+		return err
+	}
+	slice := raw[encStart : encEnd+1]
+	numChunks := crypto.NumChunksFor(part.Crypto.PlainSize)
+	for i := first; i <= last; i++ {
+		rel := int64(i-first) * crypto.EncChunkSize
+		fe := rel + crypto.EncChunkSize
+		if fe > int64(len(slice)) {
+			fe = int64(len(slice))
+		}
+		pt, err := crypto.DecryptChunk(aead, salt, i, i == numChunks-1, slice[rel:fe])
+		if err != nil {
+			return err
+		}
+		cs := int64(i) * crypto.PlainChunkSize
+		s := max64(0, start-cs)
+		e := min64(int64(len(pt)), end-cs+1)
+		if s < e {
+			if err := fn(pt[s:e]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+var testMK []byte
+
+func (m *memBackend) masterKeyForTest() []byte { return testMK }
+
+func (m *memBackend) DeleteMessages(_ context.Context, ids []int, _ *config.ChatRef) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range ids {
+		delete(m.blobs, id)
+		m.deleted = append(m.deleted, id)
+	}
+	return nil
+}
+func (m *memBackend) CreateChannel(context.Context, string) (*config.ChatRef, error) {
+	return &config.ChatRef{Type: "channel", ID: "1", Hash: "2"}, nil
+}
+func (m *memBackend) RenameChannel(context.Context, *config.ChatRef, string) error { return nil }
+func (m *memBackend) ForwardMessages(context.Context, *config.ChatRef, []int, *config.ChatRef) ([]int, error) {
+	return nil, nil
+}
+func (m *memBackend) MessagesExist(context.Context, *config.ChatRef, []int) ([]bool, error) {
+	return nil, nil
+}
+func (m *memBackend) ChannelExists(context.Context, *config.ChatRef) bool { return true }
+func (m *memBackend) MyPrivateChannels(context.Context) ([]storage.DialogInfo, error) {
+	return nil, nil
+}
+func (m *memBackend) ScanChannel(context.Context, *config.ChatRef, int, func(storage.ScannedMessage) error) error {
+	return nil
+}
+func (m *memBackend) ListDialogs(context.Context) ([]storage.DialogInfo, error) { return nil, nil }
+func (m *memBackend) ScanMedia(context.Context, *config.ChatRef, int, func(storage.ScannedMessage) error) error {
+	return nil
+}
+func (m *memBackend) BackupIndex(context.Context, []byte, int64) (int, error) { return 1, nil }
+func (m *memBackend) FindLatestIndex(context.Context, int) (*storage.RemoteIndex, error) {
+	return nil, nil
+}
+func (m *memBackend) Prefetch([]index.Node) {}
+
+func TestWebDAVAuthEncryptRangeAndZeroReupload(t *testing.T) {
+	mk, _, err := crypto.CreateVault("strong-pass-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testMK = mk
+	idx := index.NewStore("")
+	back := newMemBackend()
+	srv := NewServer(idx, back, "secret-bearer", "cv", "secret-basic", Hooks{
+		MasterKey:    func() []byte { return mk },
+		CanReadCrypt: func() bool { return true },
+	}, nil, nil)
+	srv.orphanGrace = 50 * time.Millisecond
+	port, err := srv.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	// 1. Unauthenticated must get 401.
+	resp, err := http.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	// 2. Basic auth must work too (fixes Tele2Drive net use 401 incompatibility!).
+	req, _ := http.NewRequest("PROPFIND", base+"/", nil)
+	req.SetBasicAuth("cv", "secret-basic")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusMultiStatus {
+		t.Fatalf("Basic PROPFIND failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+
+	// 3. Bearer auth MKCOL + PUT encrypted payload > 1 MiB.
+	payload := bytes.Repeat([]byte("CloudVaultAEAD-"), 90000) // ~1.35 MB
+	req, _ = http.NewRequest("PUT", base+"/docs/secret.txt", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer secret-bearer")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+
+	// Ensure stored Telegram bytes are encrypted (do not contain plaintext marker).
+	back.mu.Lock()
+	rawStored := back.blobs[1]
+	back.mu.Unlock()
+	if bytes.Contains(rawStored, []byte("CloudVaultAEAD-")) {
+		t.Fatal("plaintext leaked into backend storage!")
+	}
+
+	// 4. Range GET spanning chunk boundary decrypts accurately.
+	start, end := 1024*1024-50, 1024*1024+120
+	req, _ = http.NewRequest("GET", base+"/docs/secret.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret-bearer")
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("Range GET failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !bytes.Equal(got, payload[start:end+1]) {
+		t.Fatal("decrypted Range GET mismatch")
+	}
+
+	// 5. COPY does NOT re-upload to Telegram.
+	req, _ = http.NewRequest("COPY", base+"/docs/secret.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret-bearer")
+	req.Header.Set("Destination", base+"/docs/secret-copy.txt")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("COPY failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+	back.mu.Lock()
+	nBlobs := len(back.blobs)
+	back.mu.Unlock()
+	if nBlobs != 1 {
+		t.Fatalf("COPY should not re-upload; got %d blobs", nBlobs)
+	}
+
+	// 6. DELETE original keeps shared blob alive; DELETE copy deletes orphan.
+	req, _ = http.NewRequest("DELETE", base+"/docs/secret.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret-bearer")
+	resp, _ = http.DefaultClient.Do(req)
+	_ = resp.Body.Close()
+	back.mu.Lock()
+	nBlobs = len(back.blobs)
+	back.mu.Unlock()
+	if nBlobs != 1 {
+		t.Fatalf("deleting original broke copy; got %d blobs", nBlobs)
+	}
+	req, _ = http.NewRequest("DELETE", base+"/docs/secret-copy.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret-bearer")
+	resp, _ = http.DefaultClient.Do(req)
+	_ = resp.Body.Close()
+	back.mu.Lock()
+	nBlobs = len(back.blobs)
+	back.mu.Unlock()
+	if nBlobs != 0 {
+		t.Fatalf("expected orphan blob deleted; got %d blobs", nBlobs)
+	}
+}

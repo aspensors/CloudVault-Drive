@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CloudVault Drive</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">CV</div>
+      <div>
+        <div class="brand-name">CloudVault Drive</div>
+        <div class="brand-meta" id="appMeta">v1.0.0</div>
+      </div>
+    </div>
+    <nav id="mainNav" class="nav hidden">
+      <button class="nav-btn active" data-tab="drive" data-i18n="tab_drive">Диск</button>
+      <button class="nav-btn" data-tab="sync" data-i18n="tab_sync">Синхронизация</button>
+      <button class="nav-btn" data-tab="settings" data-i18n="tab_settings">Настройки</button>
+      <button class="nav-btn" data-tab="logs" data-i18n="tab_logs">Журнал</button>
+    </nav>
+    <div class="topbar-right">
+      <button class="pill-btn" id="btnLang">RU / EN</button>
+      <div class="user-badge" id="userBadge"></div>
+    </div>
+  </header>
+
+  <div id="updateBanner" class="banner hidden">
+    <span id="updateText"></span>
+    <div class="banner-actions">
+      <button class="btn primary sm" id="btnUpdateOpen" data-i18n="update_open">Открыть релиз</button>
+      <button class="btn ghost sm" id="btnUpdateSkip" data-i18n="update_skip">Пропустить</button>
+    </div>
+  </div>
+
+  <main class="container">
+    <!-- LOGIN / KEY SETUP -->
+    <section id="viewLogin" class="screen">
+      <div class="card login-card">
+        <h1 id="loginTitle" data-i18n="login_title">Подключение к Telegram</h1>
+        <p class="muted" id="loginSub" data-i18n="login_sub">Локальный клиент MTProto + rclone. Ваши ключи и сессия хранятся зашифрованно на этом ПК.</p>
+
+        <div id="stepApiKey" class="step hidden">
+          <h2 data-i18n="key_heading">Ключ приложения Telegram (api_id / api_hash)</h2>
+          <p class="muted" data-i18n="key_desc">Создайте приложение на my.telegram.org (API development tools) и вставьте значения ниже. Hash шифруется Windows DPAPI / AES-256-GCM и больше не отображается.</p>
+          <div class="form-row">
+            <label data-i18n="api_id">api_id</label>
+            <input id="inApiId" type="text" inputmode="numeric" placeholder="12345678" autocomplete="off">
+          </div>
+          <div class="form-row">
+            <label data-i18n="api_hash">api_hash</label>
+            <input id="inApiHash" type="password" placeholder="32 hex characters" autocomplete="off">
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="btnSaveKey" data-i18n="save_key">Проверить и сохранить</button>
+            <button class="btn ghost hidden" id="btnCancelKey" data-i18n="cancel">Отмена</button>
+          </div>
+        </div>
+
+        <div id="stepReconnecting" class="step hidden">
+          <div class="spinner"></div>
+          <p id="reconnText" data-i18n="reconnecting">Вход по сохранённой сессии...</p>
+          <button class="btn ghost" id="btnStopReconn" data-i18n="other_account">Войти в другой аккаунт</button>
+        </div>
+
+        <div id="stepAuth" class="step hidden">
+          <div class="tabs">
+            <button class="tab-btn active" data-auth="qr" data-i18n="auth_qr">QR-код</button>
+            <button class="tab-btn" data-auth="phone" data-i18n="auth_phone">Телефон</button>
+          </div>
+          <div id="authQR" class="auth-pane">
+            <div class="qr-box">
+              <img id="qrImg" alt="QR" class="hidden">
+              <div id="qrLoading" class="muted" data-i18n="qr_loading">Загрузка QR-кода...</div>
+            </div>
+            <p class="muted center" data-i18n="qr_hint">Telegram → Настройки → Устройства → Подключить устройство</p>
+          </div>
+          <div id="authPhone" class="auth-pane hidden">
+            <div class="form-row">
+              <label data-i18n="phone_label">Номер телефона (с кодом страны)</label>
+              <input id="inPhone" type="tel" placeholder="+380 50 000 0000">
+            </div>
+            <button class="btn primary" id="btnSendCode" data-i18n="send_code">Получить код</button>
+          </div>
+          <div class="inline-action">
+            <button class="link-btn" id="btnEditKey" data-i18n="change_key">Изменить api_id / api_hash</button>
+          </div>
+        </div>
+
+        <div id="stepCode" class="step hidden">
+          <div class="form-row">
+            <label data-i18n="code_label">Код подтверждения</label>
+            <input id="inCode" type="text" inputmode="numeric" placeholder="12345">
+          </div>
+          <button class="btn primary" id="btnVerifyCode" data-i18n="sign_in">Войти</button>
+        </div>
+
+        <div id="stepPassword" class="step hidden">
+          <div class="form-row">
+            <label data-i18n="pw_2fa_label">Облачный пароль Telegram (2FA)</label>
+            <input id="in2FA" type="password">
+          </div>
+          <button class="btn primary" id="btnVerify2FA" data-i18n="sign_in">Войти</button>
+        </div>
+
+        <div id="loginErr" class="error-box hidden"></div>
+      </div>
+    </section>
+
+    <!-- DRIVE -->
+    <section id="viewDrive" class="screen hidden">
+      <div id="unlockIndexCard" class="card warn-card hidden">
+        <h2 data-i18n="index_locked_title">Индекс в облаке зашифрован</h2>
+        <p class="muted" data-i18n="index_locked_desc">Введите пароль шифрования, чтобы расшифровать дерево файлов и открыть диск.</p>
+        <div class="inline-form">
+          <input id="inUnlockIndexPw" type="password" placeholder="••••••••">
+          <button class="btn primary" id="btnUnlockIndex" data-i18n="unlock">Разблокировать</button>
+        </div>
+      </div>
+
+      <div id="driverWarn" class="card warn-card hidden">
+        <h2 data-i18n="driver_missing_title">WinFsp не установлен</h2>
+        <p class="muted" data-i18n="driver_missing_desc">Для полноценной работы без лимита 50 МБ на Windows нужен драйвер WinFsp.</p>
+        <button class="btn primary" id="btnInstallWinfsp" data-i18n="install_winfsp">Установить WinFsp</button>
+      </div>
+
+      <div class="card hero-card">
+        <div class="hero-left">
+          <div class="status-dot" id="mountDot"></div>
+          <div>
+            <h1 id="driveTitle">CloudVault Drive</h1>
+            <p class="muted" id="driveSub"></p>
+            <div class="muted small" id="driveUsage"></div>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <select id="selLetter" class="input-inline"></select>
+          <input id="inMountPoint" class="input-inline hidden" type="text">
+          <button class="btn primary" id="btnMount" data-i18n="mount">Подключить</button>
+          <button class="btn primary hidden" id="btnOpenDrive" data-i18n="open_drive">Открыть диск</button>
+          <button class="btn ghost hidden" id="btnUnmount" data-i18n="unmount">Отключить</button>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-val" id="statFiles">0</div><div class="stat-lbl" data-i18n="stat_files">Файлов</div></div>
+        <div class="stat-card"><div class="stat-val" id="statDirs">0</div><div class="stat-lbl" data-i18n="stat_dirs">Папок</div></div>
+        <div class="stat-card"><div class="stat-val" id="statBytes">0 B</div><div class="stat-lbl" data-i18n="stat_used">Занято</div></div>
+        <div class="stat-card"><div class="stat-val" id="statMode">—</div><div class="stat-lbl" data-i18n="stat_mode">Режим</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="transfers_title">Активные передачи</h2>
+          <button class="btn ghost sm" id="btnBackup" data-i18n="backup_now">Сохранить индекс</button>
+        </div>
+        <div id="transfersList" class="list-empty muted" data-i18n="no_transfers">Сейчас передач нет.</div>
+      </div>
+    </section>
+
+    <!-- SYNC -->
+    <section id="viewSync" class="screen hidden">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 data-i18n="sync_title">Импорт чатов и расписание</h2>
+            <p class="muted small" data-i18n="sync_desc">Медиафайлы появляются в /Telegram/&lt;Чат&gt;/&lt;Категория&gt; ссылками — без копирования и удаления оригиналов.</p>
+          </div>
+          <div class="btn-row">
+            <button class="btn ghost sm" id="btnCheckRemote" data-i18n="check_remote">Проверить другие ПК</button>
+            <button class="btn primary sm" id="btnSyncNow" data-i18n="sync_now">Синхронизировать</button>
+          </div>
+        </div>
+        <div id="syncProgress" class="muted small hidden"></div>
+        <div class="form-grid">
+          <label class="switch"><input type="checkbox" id="chkSyncAuto"><span data-i18n="sync_auto">Автоматическая синхронизация</span></label>
+          <select id="selSyncMode">
+            <option value="interval" data-i18n="sync_mode_interval">По интервалу (мин)</option>
+            <option value="schedule" data-i18n="sync_mode_schedule">Ежедневно в указанное время</option>
+          </select>
+          <input id="inSyncInterval" type="number" min="5" max="1440" value="15">
+          <input id="inSyncTime" type="time" value="03:00">
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost sm" id="btnLoadDialogs" data-i18n="load_dialogs">Загрузить список чатов</button>
+          <button class="btn primary sm" id="btnSaveSync" data-i18n="save_sync">Сохранить расписание и чаты</button>
+        </div>
+        <div id="dialogsList" class="dialogs-list"></div>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="folders_title">Папки = Приватные каналы</h2>
+        <p class="muted small" data-i18n="folders_desc">Каждая папка верхнего уровня (кроме /Telegram) связана с приватным каналом. При удалении папки канал сохраняется.</p>
+        <div id="foldersList" class="dialogs-list"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="viewSettings" class="screen hidden">
+      <div class="card">
+        <h2 data-i18n="vault_title">Шифрование (Chunked AES-256-GCM + индекс)</h2>
+        <p class="muted small" data-i18n="vault_desc">Шифруются и сами файлы (блоками по 1 МБ с проверкой целостности GCM), и весь индекс имён файлов в канале. Без пароля восстановить данные невозможно.</p>
+        <div id="vaultStatus" class="status-pill"></div>
+        <div id="vaultEnableBox" class="inline-form">
+          <input id="inVaultPw" type="password" placeholder="Минимум 8 символов">
+          <button class="btn primary" id="btnVaultEnable" data-i18n="vault_enable">Включить шифрование</button>
+        </div>
+        <div id="vaultActiveBox" class="btn-row hidden">
+          <button class="btn ghost" id="btnVaultDisable" data-i18n="vault_disable">Выключить для новых загрузок</button>
+        </div>
+        <div id="vaultUnlockBox" class="inline-form hidden">
+          <input id="inVaultUnlock" type="password" placeholder="Пароль шифрования">
+          <button class="btn primary" id="btnVaultUnlock" data-i18n="unlock">Разблокировать</button>
+        </div>
+        <div id="vaultChangeBox" class="inline-form hidden">
+          <input id="inVaultCur" type="password" placeholder="Текущий пароль">
+          <input id="inVaultNew" type="password" placeholder="Новый пароль">
+          <button class="btn ghost" id="btnVaultChange" data-i18n="vault_change">Сменить пароль</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="storage_opts">Диск, кэш и автозапуск</h2>
+        <div class="form-grid">
+          <label class="switch"><input type="checkbox" id="chkAutoMount"><span data-i18n="opt_automount">Подключать диск при входе</span></label>
+          <label class="switch"><input type="checkbox" id="chkAutoStart"><span data-i18n="opt_autostart">Запускать вместе с ОС</span></label>
+          <label class="switch"><input type="checkbox" id="chkThumbs"><span data-i18n="opt_thumbs">Прогрев миниатюр (native COM)</span></label>
+          <label class="switch"><input type="checkbox" id="chkTgFolder"><span data-i18n="opt_tg_folder">Папка чатов «CloudVault» в Telegram</span></label>
+          <label class="switch span-2"><input type="checkbox" id="chkArchiveCh"><span data-i18n="opt_archive_ch">Убирать каналы диска в архив (не засорять «Все чаты»)</span></label>
+          <div>
+            <label data-i18n="opt_upload_mode">Режим загрузки</label>
+            <select id="selUploadMode">
+              <option value="direct" data-i18n="mode_direct">Прямой поток (без кэша на C:)</option>
+              <option value="cache" data-i18n="mode_cache">С дисковым кэшем (rclone full)</option>
+            </select>
+          </div>
+          <div>
+            <label data-i18n="opt_cache_gb">Лимит кэша rclone (ГБ)</label>
+            <input id="inCacheGB" type="number" min="1" max="500" value="10">
+          </div>
+          <div>
+            <label data-i18n="opt_preview_mb">Кэш превью (МБ, 0 = выкл)</label>
+            <input id="inPreviewMB" type="number" min="0" max="102400" value="1024">
+          </div>
+          <div class="span-2">
+            <label data-i18n="opt_cache_dir">Папка кэша (пусто = по умолчанию)</label>
+            <input id="inCacheDir" type="text">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" id="btnSaveSettings" data-i18n="save">Сохранить</button>
+          <button class="btn ghost" id="btnClearPreviews" data-i18n="clear_previews">Очистить кэш превью</button>
+          <button class="btn ghost" id="btnOpenData" data-i18n="open_data">Открыть папку данных</button>
+        </div>
+        <div class="muted small" id="previewInfo"></div>
+        <div class="muted small" id="thumbsInfo"></div>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="account_title">Аккаунт и обновления</h2>
+        <div class="muted small" id="apiKeyInfo"></div>
+        <div class="btn-row">
+          <button class="btn ghost" id="btnCheckUpdate" data-i18n="check_update">Проверить обновления</button>
+          <button class="btn danger" id="btnLogout" data-i18n="logout">Выйти из аккаунта</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOGS -->
+    <section id="viewLogs" class="screen hidden">
+      <div class="card">
+        <h2 data-i18n="logs_title">Журнал событий</h2>
+        <pre id="logView" class="log-box"></pre>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
