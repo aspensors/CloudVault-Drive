@@ -29,20 +29,24 @@ The installer **automatically installs/updates `CloudVault Drive`** (with SHA-25
 irm https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 | iex
 ```
 
-**Safer option (download and inspect first):**
+**Safer option (download to `%TEMP%` and inspect first — run one step at a time):**
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 -OutFile install.ps1
-notepad install.ps1   # inspect the script if you like
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 -OutFile "$env:TEMP\install.ps1"
+```
+```powershell
+notepad "$env:TEMP\install.ps1"
+```
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 ```
 
 **Extra flags:**
 ```powershell
 # Only check installed versions and updates (make no changes)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1" -CheckOnly
 
 # Install into a custom directory
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir "D:\Apps\CloudVault"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1" -InstallDir "D:\Apps\CloudVault"
 ```
 
 Default install path: `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` and `deps\`). Re-run the **exact same command** anytime to automatically download the latest release, update `CloudVault.exe`, and remove obsolete files (keeping `.env`, Telegram session, config, and index untouched).

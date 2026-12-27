@@ -29,20 +29,24 @@
 irm https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 | iex
 ```
 
-**Более безопасный вариант (сначала скачать и просмотреть скрипт):**
+**Более безопасный вариант (скачать в `%TEMP%` и просмотреть — выполняйте по одной команде по порядку):**
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 -OutFile install.ps1
-notepad install.ps1   # при желании просмотрите код
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/install.ps1 -OutFile "$env:TEMP\install.ps1"
+```
+```powershell
+notepad "$env:TEMP\install.ps1"
+```
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1"
 ```
 
 **Дополнительные режимы:**
 ```powershell
 # Только проверить установленные версии и наличие обновлений (ничего не менять)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1" -CheckOnly
 
 # Установить в свою папку
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir "D:\Apps\CloudVault"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1" -InstallDir "D:\Apps\CloudVault"
 ```
 
 По умолчанию устанавливается в `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` и `deps\`). Повторный запуск **той же самой команды** автоматически скачивает последний релиз, обновляет `CloudVault.exe` и удаляет всё лишнее (ключи `.env`, сессия Telegram, настройки и индекс сохраняются).
