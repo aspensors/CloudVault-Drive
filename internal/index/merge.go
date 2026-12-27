@@ -92,7 +92,21 @@ func mergeMeta(base, local, remote Meta) Meta {
 	if local.Sync != nil && local.Sync.Last > lastSync {
 		lastSync = local.Sync.Last
 	}
-	out.Sync = &SyncMeta{Last: lastSync, Chats: chats}
+	var savedSorted map[string]int
+	for _, src := range []*SyncMeta{remote.Sync, local.Sync} {
+		if src == nil || len(src.SavedSorted) == 0 {
+			continue
+		}
+		if savedSorted == nil {
+			savedSorted = map[string]int{}
+		}
+		for k, v := range src.SavedSorted {
+			if cur, ok := savedSorted[k]; !ok || (cur <= 0 && v > 0) {
+				savedSorted[k] = v
+			}
+		}
+	}
+	out.Sync = &SyncMeta{Last: lastSync, Chats: chats, SavedSorted: savedSorted}
 
 	// Vault: newest timestamp wins (password rotation on another PC).
 	switch {

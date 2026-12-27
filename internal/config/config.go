@@ -41,6 +41,7 @@ type Config struct {
 	SyncMode          string `json:"syncMode,omitempty"` // "interval" | "schedule"
 	SyncIntervalMin   int    `json:"syncIntervalMin,omitempty"`
 	SyncTime          string `json:"syncTime,omitempty"` // "HH:MM"
+	SortSavedChannels bool   `json:"sortSavedChannels,omitempty"`
 	Language          string `json:"language,omitempty"` // "ru" | "en"
 	UpdateRepo        string `json:"updateRepo,omitempty"`
 	UpdateCheckedAt   int64  `json:"updateCheckedAt,omitempty"`

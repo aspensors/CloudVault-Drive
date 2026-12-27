@@ -134,6 +134,12 @@ type TelegramClient struct {
 	dcMu      sync.Mutex
 	dcClients map[int]tg.Invoker
 
+	// Dialog list cache + single-flight guard to avoid Telegram FLOOD_WAIT bursts.
+	dialogsMu       sync.Mutex
+	dialogsCache    *dialogBundle
+	dialogsAt       time.Time
+	dialogsInflight chan struct{}
+
 	prefMu      sync.Mutex
 	prefQueue   []prefetchTask
 	prefSeen    map[string]struct{}
@@ -269,6 +275,43 @@ func (t *TelegramClient) SetMasterKey(key []byte) {
 }
 
 // ValidateAPIKey verifies api_id/api_hash against Telegram using auth.exportLoginToken.
+// FormatError turns raw MTProto / timeout errors into concise user-friendly messages.
+func FormatError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if d, ok := tgerr.AsFloodWait(err); ok {
+		return fmt.Errorf("Telegram rate limit (FLOOD_WAIT): wait %s and try again", d.Round(time.Second))
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "API_ID") {
+		return fmt.Errorf("Telegram rejected this app key (API_ID_INVALID)")
+	}
+	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(msg, "context deadline exceeded") {
+		return fmt.Errorf("could not reach Telegram servers — check internet, VPN, or firewall")
+	}
+	return err
+}
+
+func validateAPIKeyOnDC(ctx context.Context, apiID int, apiHash string, dc int, timeout time.Duration) error {
+	c := telegram.NewClient(apiID, apiHash, telegram.Options{
+		SessionStorage: newMemSession(""),
+		DC:             dc,
+		Device: telegram.DeviceConfig{
+			DeviceModel: "CloudVault Drive", SystemVersion: "Desktop", AppVersion: "1.0.0", LangCode: "en",
+		},
+	})
+	vctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return c.Run(vctx, func(inner context.Context) error {
+		_, err := c.API().AuthExportLoginToken(inner, &tg.AuthExportLoginTokenRequest{
+			APIID:   apiID,
+			APIHash: apiHash,
+		})
+		return err
+	})
+}
+
 func ValidateAPIKey(ctx context.Context, apiID int, apiHash string) error {
 	apiHash = strings.ToLower(strings.TrimSpace(apiHash))
 	if apiID <= 0 {
@@ -282,31 +325,24 @@ func ValidateAPIKey(ctx context.Context, apiID int, apiHash string) error {
 			return fmt.Errorf("api_hash must be 32 hexadecimal characters")
 		}
 	}
-	c := telegram.NewClient(apiID, apiHash, telegram.Options{
-		SessionStorage: newMemSession(""),
-		DC:             2,
-		Device: telegram.DeviceConfig{
-			DeviceModel: "CloudVault Drive", SystemVersion: "Desktop", AppVersion: "1.0.0", LangCode: "en",
-		},
-	})
-	vctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	return c.Run(vctx, func(inner context.Context) error {
-		_, err := c.API().AuthExportLoginToken(inner, &tg.AuthExportLoginTokenRequest{
-			APIID:   apiID,
-			APIHash: apiHash,
-		})
-		if err != nil {
-			if strings.Contains(err.Error(), "API_ID") {
-				return fmt.Errorf("Telegram rejected this app key (API_ID_INVALID)")
-			}
-			if d, ok := tgerr.AsFloodWait(err); ok {
-				return fmt.Errorf("Telegram asked to wait %s", d.Round(time.Second))
-			}
-			return err
+	var lastErr error
+	for _, dc := range []int{2, 4, 1, 5} {
+		if ctx.Err() != nil {
+			return FormatError(ctx.Err())
 		}
-		return nil
-	})
+		err := validateAPIKeyOnDC(ctx, apiID, apiHash, dc, 7*time.Second)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if strings.Contains(err.Error(), "API_ID") {
+			return FormatError(err)
+		}
+		if _, ok := tgerr.AsFloodWait(err); ok {
+			return FormatError(err)
+		}
+	}
+	return FormatError(lastErr)
 }
 
 // CheckSession checks whether the current MTProto session is still authorized.
@@ -1349,6 +1385,7 @@ func (t *TelegramClient) CreateChannel(ctx context.Context, title string) (*conf
 	if err != nil {
 		return nil, err
 	}
+	t.InvalidateDialogsCache()
 	return &config.ChatRef{
 		Type: "channel",
 		ID:   strconv.FormatInt(ch.ID, 10),
@@ -1439,7 +1476,7 @@ func (t *TelegramClient) MyPrivateChannels(ctx context.Context) ([]DialogInfo, e
 	t.mu.Unlock()
 	d, err := t.fetchDialogs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, FormatError(err)
 	}
 	var out []DialogInfo
 	for _, ch := range d.channels {
@@ -1466,7 +1503,7 @@ func (t *TelegramClient) ListDialogs(ctx context.Context) ([]DialogInfo, error) 
 	t.mu.Unlock()
 	d, err := t.fetchDialogs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, FormatError(err)
 	}
 	out := []DialogInfo{
 		{Key: "self", Title: "Saved Messages", Kind: "saved", Ref: &config.ChatRef{Type: "self"}, Creator: true},
@@ -1699,7 +1736,54 @@ type dialogBundle struct {
 	chats    []*tg.Chat
 }
 
+const dialogsCacheTTL = 60 * time.Second
+
+// InvalidateDialogsCache forces the next fetchDialogs call to query Telegram.
+func (t *TelegramClient) InvalidateDialogsCache() {
+	t.dialogsMu.Lock()
+	t.dialogsCache = nil
+	t.dialogsAt = time.Time{}
+	t.dialogsMu.Unlock()
+}
+
 func (t *TelegramClient) fetchDialogs(ctx context.Context) (*dialogBundle, error) {
+	for {
+		t.dialogsMu.Lock()
+		if t.dialogsCache != nil && time.Since(t.dialogsAt) < dialogsCacheTTL {
+			cached := t.dialogsCache
+			t.dialogsMu.Unlock()
+			return cached, nil
+		}
+		if wait := t.dialogsInflight; wait != nil {
+			t.dialogsMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, FormatError(ctx.Err())
+			}
+		}
+		wait := make(chan struct{})
+		t.dialogsInflight = wait
+		t.dialogsMu.Unlock()
+
+		bundle, err := t.fetchDialogsUncached(ctx)
+		t.dialogsMu.Lock()
+		if err == nil && bundle != nil {
+			t.dialogsCache = bundle
+			t.dialogsAt = time.Now()
+		}
+		t.dialogsInflight = nil
+		close(wait)
+		t.dialogsMu.Unlock()
+		if err != nil {
+			return nil, FormatError(err)
+		}
+		return bundle, nil
+	}
+}
+
+func (t *TelegramClient) fetchDialogsUncached(ctx context.Context) (*dialogBundle, error) {
 	bundle := &dialogBundle{}
 	seenCh := map[int64]struct{}{}
 	seenG := map[int64]struct{}{}

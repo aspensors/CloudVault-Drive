@@ -60,10 +60,11 @@ type SyncState struct {
 	Last        int64                `json:"last,omitempty"`
 	Enabled     int                  `json:"enabled"`
 	Auto        bool                 `json:"auto"`
-	Mode        string               `json:"mode"`
-	IntervalMin int                  `json:"intervalMin"`
-	Time        string               `json:"time"`
-	Next        int64                `json:"next,omitempty"`
+	Mode              string               `json:"mode"`
+	IntervalMin       int                  `json:"intervalMin"`
+	Time              string               `json:"time"`
+	SortSavedChannels bool                 `json:"sortSavedChannels"`
+	Next              int64                `json:"next,omitempty"`
 	LastCheck   int64                `json:"lastCheck,omitempty"`
 	Folders     []folders.FolderView `json:"folders"`
 }
@@ -442,11 +443,12 @@ func (e *Engine) State() State {
 			Progress:    sp,
 			Last:        lastSync,
 			Enabled:     enabledChats,
-			Auto:        *e.cfg.SyncAuto,
-			Mode:        e.cfg.SyncMode,
-			IntervalMin: e.cfg.SyncIntervalMin,
-			Time:        e.cfg.SyncTime,
-			Next:        nextSync,
+			Auto:              *e.cfg.SyncAuto,
+			Mode:              e.cfg.SyncMode,
+			IntervalMin:       e.cfg.SyncIntervalMin,
+			Time:              e.cfg.SyncTime,
+			SortSavedChannels: e.cfg.SortSavedChannels,
+			Next:              nextSync,
 			LastCheck:   e.lastCheck,
 			Folders:     e.folders.List(),
 		},
@@ -1628,11 +1630,12 @@ type DialogView struct {
 
 // SaveSyncSettings updates conversation toggles and schedule.
 type SyncUpdate struct {
-	Chats       []DialogView `json:"chats"`
-	Auto        *bool        `json:"auto"`
-	Mode        *string      `json:"mode"`
-	IntervalMin *int         `json:"intervalMin"`
-	Time        *string      `json:"time"`
+	Chats             []DialogView `json:"chats"`
+	Auto              *bool        `json:"auto"`
+	Mode              *string      `json:"mode"`
+	IntervalMin       *int         `json:"intervalMin"`
+	Time              *string      `json:"time"`
+	SortSavedChannels *bool        `json:"sortSavedChannels"`
 }
 
 func (e *Engine) SaveSyncSettings(u SyncUpdate) {
@@ -1659,6 +1662,9 @@ func (e *Engine) SaveSyncSettings(u SyncUpdate) {
 	}
 	if u.Time != nil && len(*u.Time) == 5 {
 		e.cfg.SyncTime = *u.Time
+	}
+	if u.SortSavedChannels != nil {
+		e.cfg.SortSavedChannels = *u.SortSavedChannels
 	}
 	e.saveConfigLocked()
 	e.mu.Unlock()
@@ -1716,6 +1722,10 @@ func (e *Engine) SyncNow() error {
 		}()
 		_, _ = e.CheckRemoteChanges(ctx)
 		_ = e.runFolderCycle(ctx, true)
+		e.mu.Lock()
+		sortSaved := e.cfg.SortSavedChannels
+		e.mu.Unlock()
+
 		meta := e.index.Meta()
 		var chats []*index.SyncChatMeta
 		if meta.Sync != nil {
@@ -1725,34 +1735,53 @@ func (e *Engine) SyncNow() error {
 				}
 			}
 		}
-		if len(chats) == 0 {
+		added := 0
+		if len(chats) > 0 {
+			e.Log(fmt.Sprintf("Synchronizing %d conversation(s)...", len(chats)))
+			n, err := syncer.ImportChats(ctx, c, e.index, chats, e.Log, func(p syncer.Progress) {
+				e.mu.Lock()
+				cp := p
+				e.syncProg = &cp
+				e.mu.Unlock()
+				e.emit()
+			})
+			if err != nil {
+				e.Log("Sync error: " + storage.FormatError(err).Error())
+				return
+			}
+			added = n
+			e.Log(fmt.Sprintf("Sync complete: %d new file(s) linked under /Telegram.", n))
+		}
+		forwarded := 0
+		if sortSaved {
+			fwd, ferr := syncer.SortSavedToChannels(ctx, c, e.index, e.folders.ChannelFor, e.Log)
+			if ferr != nil && ctx.Err() == nil {
+				e.Log("Sort saved error: " + storage.FormatError(ferr).Error())
+			}
+			forwarded = fwd
+			if forwarded > 0 {
+				e.syncTelegramFolder(ctx)
+			}
+		}
+		now := time.Now().UnixMilli()
+		e.mu.Lock()
+		e.lastAutoSync = now
+		e.mu.Unlock()
+		if added > 0 || forwarded > 0 {
 			e.index.UpdateMeta(func(m *index.Meta) {
 				if m.Sync == nil {
 					m.Sync = &index.SyncMeta{}
 				}
-				m.Sync.Last = time.Now().UnixMilli()
+				m.Sync.Last = now
 			})
-			return
+		} else {
+			e.index.UpdateMetaQuiet(func(m *index.Meta) {
+				if m.Sync == nil {
+					m.Sync = &index.SyncMeta{}
+				}
+				m.Sync.Last = now
+			})
 		}
-		e.Log(fmt.Sprintf("Synchronizing %d conversation(s)...", len(chats)))
-		n, err := syncer.ImportChats(ctx, c, e.index, chats, e.Log, func(p syncer.Progress) {
-			e.mu.Lock()
-			cp := p
-			e.syncProg = &cp
-			e.mu.Unlock()
-			e.emit()
-		})
-		if err != nil {
-			e.Log("Sync error: " + err.Error())
-			return
-		}
-		e.index.UpdateMeta(func(m *index.Meta) {
-			if m.Sync == nil {
-				m.Sync = &index.SyncMeta{}
-			}
-			m.Sync.Last = time.Now().UnixMilli()
-		})
-		e.Log(fmt.Sprintf("Sync complete: %d new file(s) linked under /Telegram.", n))
 	}()
 	return nil
 }

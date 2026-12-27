@@ -26,6 +26,7 @@
       sync_desc: 'Медиафайлы появляются в /Telegram/<Чат>/<Категория> ссылками — без копирования и удаления оригиналов.',
       check_remote: 'Проверить другие ПК', sync_now: 'Синхронизировать',
       sync_auto: 'Автоматическая синхронизация', sync_mode_interval: 'По интервалу (мин)', sync_mode_schedule: 'Ежедневно в указанное время',
+      sort_saved_channels: 'Раскладывать «Избранное» по каналам-категориям во вкладке CloudVault (серверная пересылка, оригиналы сохраняются)',
       load_dialogs: 'Загрузить список чатов', save_sync: 'Сохранить расписание и чаты',
       folders_title: 'Папки = Приватные каналы',
       folders_desc: 'Каждая папка верхнего уровня (кроме /Telegram) связана с приватным каналом. При удалении папки канал сохраняется.',
@@ -74,6 +75,7 @@
       sync_desc: 'Media appears under /Telegram/<Chat>/<Category> by reference without copying or deleting originals.',
       check_remote: 'Check other PCs', sync_now: 'Sync now',
       sync_auto: 'Automatic sync', sync_mode_interval: 'Every N minutes', sync_mode_schedule: 'Daily at time',
+      sort_saved_channels: 'Sort Saved Messages into category channels in CloudVault tab (server-side forward, originals kept)',
       load_dialogs: 'Load conversations', save_sync: 'Save schedule & chats',
       folders_title: 'Folders = Private Channels',
       folders_desc: 'Each top-level folder (except /Telegram) maps to a private channel. Deleting a folder preserves the channel.',
@@ -287,6 +289,7 @@
       $('selSyncMode').value = s.sync.mode || 'interval';
       $('inSyncInterval').value = s.sync.intervalMin || 15;
       $('inSyncTime').value = s.sync.time || '03:00';
+      $('chkSortSaved').checked = !!s.sync.sortSavedChannels;
     }
 
     // Vault UI
@@ -679,7 +682,7 @@
       renderDialogs(j);
     } else if (j.error) toast(j.error, true);
   });
-  for (const id of ['chkSyncAuto', 'selSyncMode', 'inSyncInterval', 'inSyncTime']) {
+  for (const id of ['chkSyncAuto', 'selSyncMode', 'inSyncInterval', 'inSyncTime', 'chkSortSaved']) {
     $(id).addEventListener('change', () => { syncDirty = true; });
   }
   $('btnSaveSync').addEventListener('click', async () => {
@@ -689,6 +692,7 @@
       mode: $('selSyncMode').value,
       intervalMin: Number($('inSyncInterval').value) || 15,
       time: $('inSyncTime').value || '03:00',
+      sortSavedChannels: $('chkSortSaved').checked,
     });
     if (r.ok) {
       syncDirty = false;

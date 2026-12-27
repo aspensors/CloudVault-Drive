@@ -76,8 +76,9 @@ type SyncChatMeta struct {
 
 // SyncMeta holds conversation import settings and last run timestamp.
 type SyncMeta struct {
-	Last  int64                    `json:"last,omitempty"`
-	Chats map[string]*SyncChatMeta `json:"chats,omitempty"`
+	Last        int64                    `json:"last,omitempty"`
+	Chats       map[string]*SyncChatMeta `json:"chats,omitempty"`
+	SavedSorted map[string]int           `json:"savedSorted,omitempty"` // self msgID -> forwarded channel msgID (-1 if unknown)
 }
 
 // FolderMeta links a top-level virtual directory to a private Telegram broadcast channel.
@@ -277,6 +278,18 @@ func (s *Store) UpdateMeta(fn func(m *Meta)) {
 	if cb != nil {
 		cb()
 	}
+}
+
+// UpdateMetaQuiet mutates metadata and schedules a local disk flush without bumping rev
+// or triggering remote Telegram backup (used for idle sync timestamps).
+func (s *Store) UpdateMetaQuiet(fn func(m *Meta)) {
+	s.mu.Lock()
+	fn(&s.meta)
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.timer = time.AfterFunc(400*time.Millisecond, func() { _ = s.SaveNow() })
+	s.mu.Unlock()
 }
 
 func (s *Store) tombLocked(k string, at int64) {
