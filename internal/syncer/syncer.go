@@ -206,7 +206,8 @@ func SortSavedToChannels(
 		}
 		top := "/" + cat
 		_, _ = idx.MkdirAll(top)
-		chRef, err := channelFor(ctx, top)
+		// folders.Manager.ChannelFor ignores bare top-level folder paths (expects a child path inside the folder).
+		chRef, err := channelFor(ctx, top+"/_")
 		if err != nil {
 			fmtErr := storage.FormatError(err)
 			logFn(fmt.Sprintf("Sort saved (%s channel): %v", cat, fmtErr))
@@ -216,6 +217,7 @@ func SortSavedToChannels(
 			continue
 		}
 		if chRef == nil {
+			logFn(fmt.Sprintf("Sort saved (%s): skipped — folder channel could not be resolved.", cat))
 			continue
 		}
 		prefix := refPrefix(chRef)

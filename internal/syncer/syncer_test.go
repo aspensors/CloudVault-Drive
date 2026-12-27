@@ -51,11 +51,15 @@ func TestSortSavedToChannelsIdempotent(t *testing.T) {
 
 	created := map[string]*config.ChatRef{}
 	chFor := func(_ context.Context, p string) (*config.ChatRef, error) {
-		if r, ok := created[p]; ok {
+		top := index.ParentOf(p)
+		if top == "/" || index.Norm(p) == top {
+			return nil, nil // matches real folders.Manager.ChannelFor contract
+		}
+		if r, ok := created[top]; ok {
 			return r, nil
 		}
 		r := &config.ChatRef{Type: "channel", ID: fmt.Sprintf("%d", 1000+len(created)), Hash: "7"}
-		created[p] = r
+		created[top] = r
 		return r, nil
 	}
 
