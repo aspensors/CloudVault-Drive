@@ -14,7 +14,7 @@
 
 ---
 
-## Быстрая установка одной командой (с проверкой зависимостей)
+## Быстрая установка и автообновление (одной командой)
 
 Скрипт **автоматически устанавливает и обновляет `CloudVault Drive`** (с проверкой SHA-256), **очищает папку установки от всего лишнего** (оставляя только бинарник, `deps/rclone`, `.env`, `CloudVault-data/` и ваши данные Telegram), и спрашивает `[y/N]` только перед установкой/обновлением системных зависимостей:
 1. Проверяет системные зависимости и их версии (**WebView2 Runtime**, **rclone**, **WinFsp** на Windows; **fuse3 / macFUSE** и **rclone** на Linux/macOS).
@@ -45,7 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir "D:\Apps\CloudVault"
 ```
 
-По умолчанию устанавливается в `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` и `deps\`). Повторный запуск той же команды работает как **интерактивное обновление**.
+По умолчанию устанавливается в `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` и `deps\`). Повторный запуск **той же самой команды** автоматически скачивает последний релиз, обновляет `CloudVault.exe` и удаляет всё лишнее (ключи `.env`, сессия Telegram, настройки и индекс сохраняются).
 
 ### Linux / macOS (Bash)
 
@@ -61,7 +61,7 @@ bash install.sh --check-only
 bash install.sh --dir "$HOME/Apps/cloudvault"
 ```
 
-По умолчанию устанавливается в `~/.local/share/cloudvault-drive/` (`cloudvault` и `deps/rclone`).
+По умолчанию устанавливается в `~/.local/share/cloudvault-drive/` (`cloudvault` и `deps/rclone`). Повторный запуск **той же самой команды** автоматически обновляет `cloudvault` и удаляет всё лишнее (ключи `.env`, сессия Telegram, настройки и индекс сохраняются).
 
 ---
 

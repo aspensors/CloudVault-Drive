@@ -14,7 +14,7 @@ Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~1
 
 ---
 
-## Quick Install (One Command, Interactive Dependency Check)
+## Quick Install & Auto-Update (One Command)
 
 The installer **automatically installs/updates `CloudVault Drive`** (with SHA-256 verification), **cleans up obsolete/temporary files** in the install folder (leaving only the binary, `deps/rclone`, `.env`, portable `CloudVault-data/`, and your Telegram session/config/index untouched), and asks `[y/N]` before installing or updating system dependencies:
 1. Checks installed system dependencies and versions (**WebView2 Runtime**, **rclone**, **WinFsp** on Windows; **fuse3 / macFUSE** and **rclone** on Linux/macOS).
@@ -45,7 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir "D:\Apps\CloudVault"
 ```
 
-Default install path: `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` and `deps\`). Running the same command again works as an **interactive updater**.
+Default install path: `%LOCALAPPDATA%\CloudVaultDrive\app\` (`CloudVault.exe` and `deps\`). Re-run the **exact same command** anytime to automatically download the latest release, update `CloudVault.exe`, and remove obsolete files (keeping `.env`, Telegram session, config, and index untouched).
 
 ### Linux / macOS (Bash)
 
@@ -61,7 +61,7 @@ bash install.sh --check-only
 bash install.sh --dir "$HOME/Apps/cloudvault"
 ```
 
-Default install path: `~/.local/share/cloudvault-drive/` (`cloudvault` and `deps/rclone`).
+Default install path: `~/.local/share/cloudvault-drive/` (`cloudvault` and `deps/rclone`). Re-run the **exact same command** anytime to automatically update `cloudvault` and remove obsolete files (keeping `.env`, Telegram session, config, and index untouched).
 
 ---
 
