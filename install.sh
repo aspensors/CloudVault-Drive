@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# CloudVault Drive — interactive installer / updater for Linux and macOS.
+# Checks CloudVault Drive, rclone, and FUSE availability, and asks permission
+# before downloading, installing, or updating anything.
+
+REPO="aspensors/CloudVault-Drive"
+INSTALL_DIR="${CLOUDVAULT_INSTALL_DIR:-$HOME/.local/share/cloudvault-drive}"
+CHECK_ONLY=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check-only) CHECK_ONLY=1 ;;
+    --dir) shift; INSTALL_DIR="$1" ;;
+    *) echo "Unknown flag: $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+confirm() {
+  if [ "$CHECK_ONLY" -eq 1 ]; then return 1; fi
+  printf "%s [y/N] " "$1"
+  read -r ans || return 1
+  case "$ans" in
+    y|Y|yes|YES|д|Д|да|ДА) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH="$(uname -m)"
+case "$OS-$ARCH" in
+  linux-x86_64|linux-amd64)
+    CV_ASSET="cloudvault-linux-amd64"
+    RC_PATTERN="linux-amd64.zip"
+    ;;
+  darwin-arm64|darwin-aarch64)
+    CV_ASSET="cloudvault-darwin-arm64"
+    RC_PATTERN="osx-arm64.zip"
+    ;;
+  *)
+    echo "Prebuilt binary is currently published for linux-amd64 and darwin-arm64 (got $OS-$ARCH)."
+    echo "Build from source: go build -o cloudvault ./cmd/cloudvault"
+    exit 1
+    ;;
+esac
+
+need_cmd() { command -v "$1" >/dev/null 2>&1; }
+for tool in curl python3; do
+  if ! need_cmd "$tool"; then
+    echo "Missing required helper tool: $tool" >&2
+    exit 1
+  fi
+done
+
+echo "================================================="
+echo "  CloudVault Drive — Installer & Dependency Check"
+echo "  Target folder: $INSTALL_DIR"
+[ "$CHECK_ONLY" -eq 1 ] && echo "  Mode: CHECK ONLY (no changes will be made)"
+echo "================================================="
+
+# 1. Check FUSE driver
+echo ""
+echo "==> Checking FUSE driver"
+if [ "$OS" = "linux" ]; then
+  if [ -e /dev/fuse ] && (need_cmd fusermount3 || need_cmd fusermount); then
+    echo "  [OK] FUSE is available."
+  else
+    echo "  [MISSING] fuse3 is not installed."
+    if need_cmd apt-get && confirm "Install fuse3 via sudo apt-get install -y fuse3?"; then
+      sudo apt-get update && sudo apt-get install -y fuse3
+    elif need_cmd dnf && confirm "Install fuse3 via sudo dnf install -y fuse3?"; then
+      sudo dnf install -y fuse3
+    elif need_cmd pacman && confirm "Install fuse3 via sudo pacman -S --noconfirm fuse3?"; then
+      sudo pacman -S --noconfirm fuse3
+    else
+      echo "  Install fuse3 with your package manager to mount drives."
+    fi
+  fi
+else
+  if [ -d /Library/Filesystems/macfuse.fs ] || [ -d /Library/Filesystems/osxfuse.fs ]; then
+    echo "  [OK] macFUSE is installed."
+  else
+    echo "  [MISSING] macFUSE not found."
+    if need_cmd brew && confirm "Install macFUSE via Homebrew (brew install --cask macfuse)?"; then
+      brew install --cask macfuse
+    else
+      echo "  Install manually: https://osxfuse.github.io/"
+    fi
+  fi
+fi
+
+# 2. Check / install / update CloudVault Drive
+echo ""
+echo "==> Checking CloudVault Drive release on GitHub"
+CV_META="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest")"
+CV_TAG="$(printf '%s' "$CV_META" | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])")"
+CV_URL="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='$CV_ASSET']; print(a[0]['browser_download_url'] if a else '')")"
+CV_DIGEST="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='$CV_ASSET']; print(a[0].get('digest','') if a else '')")"
+
+CV_BIN="$INSTALL_DIR/cloudvault"
+VER_FILE="$INSTALL_DIR/.cloudvault-version"
+LOCAL_VER=""
+[ -f "$VER_FILE" ] && LOCAL_VER="$(head -n1 "$VER_FILE" | tr -d '[:space:]')"
+
+NEED_CV=0
+if [ ! -x "$CV_BIN" ]; then
+  echo "  [MISSING] cloudvault is not installed. Latest: $CV_TAG"
+  confirm "Download and install CloudVault Drive $CV_TAG?" && NEED_CV=1 || true
+elif [ "$LOCAL_VER" != "$CV_TAG" ]; then
+  echo "  [UPDATE] CloudVault Drive: ${LOCAL_VER:-unknown} -> $CV_TAG"
+  confirm "Update CloudVault Drive to $CV_TAG?" && NEED_CV=1 || true
+else
+  echo "  [OK] CloudVault Drive is up to date ($LOCAL_VER)."
+fi
+
+if [ "$NEED_CV" -eq 1 ]; then
+  mkdir -p "$INSTALL_DIR"
+  TMP_BIN="$CV_BIN.download"
+  curl -fL "$CV_URL" -o "$TMP_BIN"
+  if [[ "$CV_DIGEST" == sha256:* ]]; then
+    EXP="${CV_DIGEST#sha256:}"
+    ACT="$(python3 -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$TMP_BIN")"
+    if [ "${EXP,,}" != "${ACT,,}" ]; then
+      rm -f "$TMP_BIN"
+      echo "SHA-256 mismatch for $CV_ASSET!" >&2
+      exit 1
+    fi
+    echo "  [OK] SHA-256 verified: $ACT"
+  fi
+  chmod +x "$TMP_BIN"
+  mv "$TMP_BIN" "$CV_BIN"
+  printf '%s\n' "$CV_TAG" > "$VER_FILE"
+  echo "  [DONE] Installed $CV_BIN ($CV_TAG)"
+fi
+
+# 3. Check / install / update rclone
+echo ""
+echo "==> Checking rclone"
+DEPS_DIR="$INSTALL_DIR/deps"
+LOCAL_RC="$DEPS_DIR/rclone"
+ACTIVE_RC=""
+[ -x "$LOCAL_RC" ] && ACTIVE_RC="$LOCAL_RC"
+[ -z "$ACTIVE_RC" ] && need_cmd rclone && ACTIVE_RC="$(command -v rclone)"
+
+RC_META="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/rclone/rclone/releases/latest")"
+RC_TAG="$(printf '%s' "$RC_META" | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])")"
+RC_URL="$(printf '%s' "$RC_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name'].endswith('$RC_PATTERN')]; print(a[0]['browser_download_url'] if a else '')")"
+RC_DIGEST="$(printf '%s' "$RC_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name'].endswith('$RC_PATTERN')]; print(a[0].get('digest','') if a else '')")"
+
+LOCAL_RC_VER=""
+if [ -n "$ACTIVE_RC" ]; then
+  LOCAL_RC_VER="$("$ACTIVE_RC" version 2>/dev/null | head -n1 | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' || true)"
+fi
+
+NEED_RC=0
+if [ -z "$ACTIVE_RC" ]; then
+  echo "  [MISSING] rclone not found. Latest: $RC_TAG"
+  confirm "Download rclone $RC_TAG into $DEPS_DIR?" && NEED_RC=1 || true
+elif [ -n "$LOCAL_RC_VER" ] && [ "${LOCAL_RC_VER#v}" != "${RC_TAG#v}" ]; then
+  echo "  [UPDATE] rclone: $LOCAL_RC_VER -> $RC_TAG ($ACTIVE_RC)"
+  confirm "Download updated rclone $RC_TAG into $DEPS_DIR?" && NEED_RC=1 || true
+else
+  echo "  [OK] rclone ${LOCAL_RC_VER:-installed} ($ACTIVE_RC)"
+fi
+
+if [ "$NEED_RC" -eq 1 ]; then
+  mkdir -p "$DEPS_DIR"
+  TMP_ZIP="$(mktemp -t rclone-XXXXXX.zip)"
+  TMP_EXT="$(mktemp -d -t rclone-ext-XXXXXX)"
+  curl -fL "$RC_URL" -o "$TMP_ZIP"
+  if [[ "$RC_DIGEST" == sha256:* ]]; then
+    EXP="${RC_DIGEST#sha256:}"
+    ACT="$(python3 -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$TMP_ZIP")"
+    if [ "${EXP,,}" != "${ACT,,}" ]; then
+      rm -rf "$TMP_ZIP" "$TMP_EXT"
+      echo "SHA-256 mismatch for rclone!" >&2
+      exit 1
+    fi
+    echo "  [OK] SHA-256 verified: $ACT"
+  fi
+  python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP_ZIP" "$TMP_EXT"
+  RC_FOUND="$(find "$TMP_EXT" -type f -name rclone | head -n1)"
+  cp "$RC_FOUND" "$LOCAL_RC"
+  chmod +x "$LOCAL_RC"
+  rm -rf "$TMP_ZIP" "$TMP_EXT"
+  echo "  [DONE] Installed $LOCAL_RC ($RC_TAG)"
+fi
+
+echo ""
+echo "================================================="
+echo "  Binary: $CV_BIN"
+echo "  Run   : $CV_BIN"
+echo "  Next  : enter api_id/api_hash from https://my.telegram.org and sign in."
+echo "================================================="
