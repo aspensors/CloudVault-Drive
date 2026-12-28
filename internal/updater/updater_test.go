@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,5 +34,10 @@ func TestUpdaterCompareAllowlistAndSkip(t *testing.T) {
 	}
 	if info := Evaluate("1.0.0", "owner/repo", "v1.2.0", "", "1.1.0"); !info.Available {
 		t.Fatal("expected newer version shown")
+	} else if !strings.Contains(info.Command, "owner/repo") {
+		t.Fatalf("expected OS update command containing repo, got %q", info.Command)
+	}
+	if cmd := UpdateCommand("bad repo; rm -rf /"); cmd != "" {
+		t.Fatalf("expected invalid repo rejected, got %q", cmd)
 	}
 }

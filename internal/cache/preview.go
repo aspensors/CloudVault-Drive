@@ -161,13 +161,23 @@ func (c *PreviewCache) Put(key string, offset int64, data []byte) {
 		return
 	}
 	target := filepath.Join(dir, name)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		_ = os.Remove(tmp)
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return
+	}
+	tmp := f.Name()
+	cleanup := func() { _ = os.Remove(tmp) }
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
 		return
 	}
 	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+		cleanup()
 		return
 	}
 	c.mu.Lock()

@@ -266,10 +266,10 @@ func SortSavedToChannels(
 		})
 		if err != nil {
 			fmtErr := storage.FormatError(err)
-			logFn(fmt.Sprintf("Sort saved (%s channel): %v", cat, fmtErr))
 			if strings.Contains(fmtErr.Error(), "FLOOD_WAIT") {
-				return forwardedTotal, fmtErr
+				return forwardedTotal, fmt.Errorf("Sort saved (%s channel): %w", cat, fmtErr)
 			}
+			logFn(fmt.Sprintf("Sort saved (%s channel): %v", cat, fmtErr))
 			continue
 		}
 		if chRef == nil {
@@ -310,10 +310,10 @@ func SortSavedToChannels(
 			batchCount++
 			if ferr != nil {
 				fmtErr := storage.FormatError(ferr)
-				logFn(fmt.Sprintf("Sort saved (%s forward): %v", cat, fmtErr))
 				if strings.Contains(fmtErr.Error(), "FLOOD_WAIT") {
-					return forwardedTotal, fmtErr
+					return forwardedTotal, fmt.Errorf("Sort saved (%s forward): %w", cat, fmtErr)
 				}
+				logFn(fmt.Sprintf("Sort saved (%s forward): %v", cat, fmtErr))
 				break
 			}
 			record := make(map[string]int, len(batch))

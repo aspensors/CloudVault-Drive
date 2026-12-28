@@ -40,8 +40,10 @@ jobs:
           mkdir -p dist
           GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/CloudVault.exe ./cmd/cloudvault
           GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-linux-amd64 ./cmd/cloudvault
+          GOOS=linux   GOARCH=arm64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-linux-arm64 ./cmd/cloudvault
           GOOS=darwin  GOARCH=arm64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-darwin-arm64 ./cmd/cloudvault
-          (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-darwin-arm64 > checksums.txt)
+          GOOS=darwin  GOARCH=amd64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-darwin-amd64 ./cmd/cloudvault
+          (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-linux-arm64 cloudvault-darwin-arm64 cloudvault-darwin-amd64 > checksums.txt)
           cat dist/checksums.txt
 
       - name: Publish GitHub Release
@@ -49,7 +51,9 @@ jobs:
           ASSETS=(
             dist/CloudVault.exe
             dist/cloudvault-linux-amd64
+            dist/cloudvault-linux-arm64
             dist/cloudvault-darwin-arm64
+            dist/cloudvault-darwin-amd64
             dist/checksums.txt
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

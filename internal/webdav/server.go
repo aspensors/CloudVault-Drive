@@ -34,8 +34,9 @@ const (
 
 var (
 	errCancelled    = errors.New("upload cancelled")
-	rangeHeaderRe   = regexp.MustCompile(`bytes=(\d*)-(\d*)`)
-	proppatchTagRe  = regexp.MustCompile(`<(?:[\w-]+:)?(Win32\w+|getlastmodified|[\w-]+)\s*(?:xmlns[^>]*)?>`)
+	rangeHeaderRe    = regexp.MustCompile(`^bytes=(\d*)-(\d*)$`)
+	proppatchTagRe   = regexp.MustCompile(`<(?:[\w-]+:)?(Win32\w+|getlastmodified|[\w-]+)\s*(?:xmlns[^>]*)?>`)
+	proppatchMTimeRe = regexp.MustCompile(`<(?:[\w-]+:)?(?:getlastmodified|Win32LastModifiedTime)(?:\s[^>]*)?>([^<]+)</`)
 	fallbackMIMEMap = map[string]string{
 		".txt": "text/plain", ".html": "text/html", ".json": "application/json",
 		".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
@@ -255,7 +256,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("DAV", "1,2")
 	w.Header().Set("MS-Author-Via", "DAV")
-	p := pathOf(r.URL.Path)
+	p := index.Norm(r.URL.Path)
 
 	var err error
 	switch r.Method {
@@ -316,12 +317,55 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), code)
 }
 
-func pathOf(raw string) string {
-	dec, err := url.PathUnescape(raw)
-	if err != nil {
-		dec = raw
+func parseByteRange(hdr string, size int64) (start, end int64, ok, unsatisfiable bool) {
+	m := rangeHeaderRe.FindStringSubmatch(strings.TrimSpace(hdr))
+	if m == nil || (m[1] == "" && m[2] == "") {
+		return 0, size - 1, false, false
 	}
-	return index.Norm(dec)
+	start, end = 0, size-1
+	if m[1] == "" {
+		n, err := strconv.ParseInt(m[2], 10, 64)
+		if err != nil || n <= 0 {
+			return 0, 0, false, true
+		}
+		start = size - n
+		if start < 0 {
+			start = 0
+		}
+	} else {
+		s, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || s < 0 {
+			return 0, 0, false, true
+		}
+		start = s
+		if m[2] != "" {
+			e, err := strconv.ParseInt(m[2], 10, 64)
+			if err != nil || e < 0 {
+				return 0, 0, false, true
+			}
+			if e < size {
+				end = e
+			}
+		}
+	}
+	if start >= size || start > end {
+		return 0, 0, false, true
+	}
+	return start, end, true, false
+}
+
+func parseUploadMTime(h http.Header) int64 {
+	if raw := strings.TrimSpace(h.Get("X-OC-Mtime")); raw != "" {
+		if sec, err := strconv.ParseFloat(raw, 64); err == nil && sec > 0 && sec < 4102444800 {
+			return int64(sec * 1000)
+		}
+	}
+	if raw := strings.TrimSpace(h.Get("Last-Modified")); raw != "" {
+		if t, err := http.ParseTime(raw); err == nil && t.UnixMilli() > 0 {
+			return t.UnixMilli()
+		}
+	}
+	return 0
 }
 
 func hrefOf(p string, isDir bool) string {
@@ -427,6 +471,11 @@ func (s *Server) proppatch(w http.ResponseWriter, r *http.Request, p string) err
 	if node == nil {
 		return index.ErrNotFound
 	}
+	if m := proppatchMTimeRe.FindStringSubmatch(string(body)); m != nil {
+		if t, err := http.ParseTime(strings.TrimSpace(m[1])); err == nil && t.UnixMilli() > 0 {
+			s.index.SetMTime(p, t.UnixMilli())
+		}
+	}
 	seen := map[string]struct{}{}
 	var props strings.Builder
 	for _, m := range proppatchTagRe.FindAllStringSubmatch(string(body), -1) {
@@ -484,29 +533,14 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 	start, end := int64(0), size-1
 	status := http.StatusOK
 	if rng := r.Header.Get("Range"); rng != "" && size > 0 {
-		if m := rangeHeaderRe.FindStringSubmatch(rng); m != nil {
-			if m[1] == "" && m[2] != "" {
-				n, _ := strconv.ParseInt(m[2], 10, 64)
-				start = size - n
-				if start < 0 {
-					start = 0
-				}
-			} else {
-				if m[1] != "" {
-					start, _ = strconv.ParseInt(m[1], 10, 64)
-				}
-				if m[2] != "" {
-					e, _ := strconv.ParseInt(m[2], 10, 64)
-					if e < size {
-						end = e
-					}
-				}
-			}
-			if start >= size || start > end {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
-				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-				return nil
-			}
+		rs, re, ok, unsat := parseByteRange(rng, size)
+		if unsat {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return nil
+		}
+		if ok {
+			start, end = rs, re
 			status = http.StatusPartialContent
 		}
 	}
@@ -825,7 +859,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, p string) error {
 	}
 	s.untrack(tr)
 
-	old, err := s.index.PutFile(p, finalSize, parts, 0)
+	old, err := s.index.PutFile(p, finalSize, parts, parseUploadMTime(r.Header))
 	if err != nil {
 		return err
 	}
@@ -930,7 +964,7 @@ func (s *Server) moveCopy(w http.ResponseWriter, r *http.Request, p string) erro
 	if err != nil {
 		return index.ErrInvalidPath
 	}
-	dest := pathOf(u.Path)
+	dest := index.Norm(u.Path)
 	overwrite := !strings.EqualFold(r.Header.Get("Overwrite"), "F")
 	existed := s.index.Get(dest) != nil
 

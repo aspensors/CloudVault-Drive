@@ -9,6 +9,8 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func autostartSupported() bool { return true }
+
 func setAutostart(enabled bool) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,18 @@ type ReleaseInfo struct {
 	Version   string `json:"version,omitempty"`
 	Tag       string `json:"tag,omitempty"`
 	URL       string `json:"url,omitempty"`
+	Command   string `json:"command,omitempty"`
+}
+
+// UpdateCommand returns the one-line installer/updater command for the current OS.
+func UpdateCommand(repo string) string {
+	if !repoRe.MatchString(repo) {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("irm https://raw.githubusercontent.com/%s/main/install.ps1 | iex", repo)
+	}
+	return fmt.Sprintf("curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | bash", repo)
 }
 
 // ParseVersion converts "v1.2.3" -> [1, 2, 3].
@@ -93,6 +106,7 @@ func Evaluate(current, repo, cachedTag, cachedURL, ignored string) ReleaseInfo {
 		Version:   strings.TrimPrefix(strings.TrimPrefix(cachedTag, "v"), "V"),
 		Tag:       cachedTag,
 		URL:       u,
+		Command:   UpdateCommand(repo),
 	}
 }
 

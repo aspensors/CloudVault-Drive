@@ -4,7 +4,10 @@
   const I18N = {
     ru: {
       tab_drive: 'Диск', tab_sync: 'Синхронизация', tab_settings: 'Настройки', tab_logs: 'Журнал',
-      update_open: 'Открыть релиз', update_skip: 'Пропустить',
+      update_open: 'Открыть релиз', update_skip: 'Пропустить', update_copy: 'Скопировать команду обновления',
+      update_copied: 'Команда обновления скопирована — вставьте её в терминал',
+      update_copy_fail: 'Не удалось скопировать команду',
+      queued: 'в очереди',
       login_title: 'Подключение к Telegram',
       login_sub: 'Лёгкий клиент на Go (gotd/td + rclone). Ключи и сессия хранятся зашифрованно локально.',
       key_heading: 'Ключ приложения Telegram (api_id / api_hash)',
@@ -26,7 +29,7 @@
       sync_desc: 'Медиафайлы появляются в /Telegram/<Чат>/<Категория> ссылками — без копирования и удаления оригиналов.',
       check_remote: 'Проверить другие ПК', sync_now: 'Синхронизировать',
       sync_auto: 'Автоматическая синхронизация', sync_mode_interval: 'По интервалу (мин)', sync_mode_schedule: 'Ежедневно в указанное время',
-      sort_saved_channels: 'Раскладывать «Избранное» по каналам-категориям во вкладке CloudVault (серверная пересылка, оригиналы сохраняются)',
+      sort_saved_channels: 'Раскладывать «Избранное» по каналам-категориям во вкладке CloudVault (серверная пересылка, оригиналы сохраняются — пересланные файлы не шифруются)',
       load_dialogs: 'Загрузить список чатов', save_sync: 'Сохранить расписание и чаты',
       folders_title: 'Папки = Приватные каналы',
       folders_desc: 'Каждая папка верхнего уровня (кроме /Telegram) связана с приватным каналом. При удалении папки канал сохраняется.',
@@ -53,7 +56,10 @@
     },
     en: {
       tab_drive: 'Drive', tab_sync: 'Sync', tab_settings: 'Settings', tab_logs: 'Logs',
-      update_open: 'Open release', update_skip: 'Skip',
+      update_open: 'Open release', update_skip: 'Skip', update_copy: 'Copy update command',
+      update_copied: 'Update command copied — paste it into your terminal',
+      update_copy_fail: 'Could not copy command',
+      queued: 'queued',
       login_title: 'Connect to Telegram',
       login_sub: 'Lightweight Go client (gotd/td + rclone). Keys and session are encrypted locally.',
       key_heading: 'Telegram App Key (api_id / api_hash)',
@@ -75,7 +81,7 @@
       sync_desc: 'Media appears under /Telegram/<Chat>/<Category> by reference without copying or deleting originals.',
       check_remote: 'Check other PCs', sync_now: 'Sync now',
       sync_auto: 'Automatic sync', sync_mode_interval: 'Every N minutes', sync_mode_schedule: 'Daily at time',
-      sort_saved_channels: 'Sort Saved Messages into category channels in CloudVault tab (server-side forward, originals kept)',
+      sort_saved_channels: 'Sort Saved Messages into category channels in CloudVault tab (server-side forward, originals kept — forwarded files are not encrypted)',
       load_dialogs: 'Load conversations', save_sync: 'Save schedule & chats',
       folders_title: 'Folders = Private Channels',
       folders_desc: 'Each top-level folder (except /Telegram) maps to a private channel. Deleting a folder preserves the channel.',
@@ -113,12 +119,32 @@
   let settingsDirty = false;
   let syncDirty = false;
   let pendingBackupEnvelope = '';
+  const transferSamples = new Map();
 
   const fmtBytes = (b) => {
     if (!b) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), units.length - 1);
     return (b / Math.pow(1024, i)).toFixed(i ? 1 : 0) + ' ' + units[i];
+  };
+
+  const fmtSpeed = (bps) => {
+    if (!bps || bps <= 0) return '';
+    if (bps >= 1024 * 1024) return (bps / (1024 * 1024)).toFixed(1) + ' MB/s';
+    if (bps >= 1024) return Math.round(bps / 1024) + ' KB/s';
+    return Math.round(bps) + ' B/s';
+  };
+
+  const fmtETA = (sec) => {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const s = Math.round(sec);
+    if (s < 60) return lang === 'ru' ? `~${s}с` : `ETA ${s}s`;
+    const m = Math.floor(s / 60);
+    const rs = s % 60;
+    if (m < 60) return lang === 'ru' ? `~${m}м ${rs}с` : `ETA ${m}m ${rs}s`;
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return lang === 'ru' ? `~${h}ч ${rm}м` : `ETA ${h}h ${rm}m`;
   };
 
   const t = (k) => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
@@ -188,6 +214,7 @@
       $('updateText').textContent = lang === 'ru'
         ? `Доступна новая версия CloudVault Drive v${s.update.version} (текущая v${s.update.current})`
         : `New release available: CloudVault Drive v${s.update.version} (current v${s.update.current})`;
+      $('btnUpdateCopy').classList.toggle('hidden', !s.update.command);
     }
 
     if (!loggedIn) {
@@ -307,6 +334,7 @@
     $('vaultChangeBox').classList.toggle('hidden', !v.unlocked || !v.exists);
     $('btnExportBackup').disabled = !!v.needsPassword;
 
+    $('wrapAutoStart').classList.toggle('hidden', s.autoStartSupported === false);
     if (!settingsDirty) {
       $('chkAutoMount').checked = !!s.autoMount;
       $('chkAutoStart').checked = !!s.autoStart;
@@ -429,12 +457,17 @@
   function renderTransfers(list) {
     const box = $('transfersList');
     box.textContent = '';
+    const alive = new Set(list.map((tr) => tr.id));
+    for (const id of transferSamples.keys()) {
+      if (!alive.has(id)) transferSamples.delete(id);
+    }
     if (!list.length) {
       box.className = 'list-empty muted';
       box.textContent = t('no_transfers');
       return;
     }
     box.className = '';
+    const now = Date.now();
     for (const tr of list) {
       const item = document.createElement('div');
       item.className = 'transfer-item';
@@ -447,7 +480,35 @@
       right.className = 'btn-row';
       const stat = document.createElement('span');
       stat.className = 'muted small';
-      stat.textContent = tr.total ? `${fmtBytes(tr.done)} / ${fmtBytes(tr.total)}` : fmtBytes(tr.done);
+
+      let bps = 0;
+      if (tr.started > 0 && tr.done > 0) {
+        const prev = transferSamples.get(tr.id);
+        if (prev && now - prev.at >= 400 && tr.done >= prev.done) {
+          const inst = (tr.done - prev.done) / ((now - prev.at) / 1000);
+          bps = prev.bps > 0 ? prev.bps * 0.65 + inst * 0.35 : inst;
+          transferSamples.set(tr.id, { at: now, done: tr.done, bps });
+        } else if (prev && prev.bps > 0) {
+          bps = prev.bps;
+        } else {
+          const elapsed = (now - tr.started) / 1000;
+          if (elapsed >= 0.4) {
+            bps = tr.done / elapsed;
+            transferSamples.set(tr.id, { at: now, done: tr.done, bps });
+          }
+        }
+      }
+      const parts = [tr.total ? `${fmtBytes(tr.done)} / ${fmtBytes(tr.total)}` : fmtBytes(tr.done)];
+      if (tr.id && tr.id.startsWith('rc:') && !tr.done) {
+        parts.push(t('queued'));
+      } else if (bps > 0) {
+        parts.push(fmtSpeed(bps));
+        if (tr.total > tr.done) {
+          const eta = fmtETA((tr.total - tr.done) / bps);
+          if (eta) parts.push(eta);
+        }
+      }
+      stat.textContent = parts.join(' · ');
       right.appendChild(stat);
       if (tr.cancelable) {
         const cbtn = document.createElement('button');
@@ -739,6 +800,27 @@
   $('btnCheckUpdate').addEventListener('click', async () => {
     const r = await post('/api/update/check');
     if (r.ok && !r.data.available) toast(lang === 'ru' ? 'Установлена последняя версия' : 'Up to date');
+  });
+  $('btnUpdateCopy').addEventListener('click', async () => {
+    const cmd = state && state.update && state.update.command;
+    if (!cmd) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cmd);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = cmd;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      toast(t('update_copied'));
+    } catch (_) {
+      toast(t('update_copy_fail'), true);
+    }
   });
   $('btnUpdateOpen').addEventListener('click', () => post('/api/update/open'));
   $('btnUpdateSkip').addEventListener('click', () => state && state.update && post('/api/update/ignore', { version: state.update.version }));

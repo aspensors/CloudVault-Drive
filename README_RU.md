@@ -8,7 +8,7 @@
 
 Лёгкий кроссплатформенный (Windows / macOS / Linux) клиент на **Go** (`gotd/td` + `rclone` + WinFsp/FUSE), превращающий аккаунт Telegram в виртуальный диск без лимита на размер файла и с полным шифрованием данных и индекса.
 
-Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.0.5**).
+Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.0.6**).
 
 > **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Не аффилирован с Telegram, Xerife Tech или dimzfrantic. См. [NOTICE](NOTICE).
 
@@ -74,8 +74,10 @@ bash install.sh --dir "$HOME/Apps/cloudvault"
 ### Шаг 1. Скачайте CloudVault Drive
 Перейдите в [Releases → latest](https://github.com/aspensors/CloudVault-Drive/releases/latest) и скачайте файл для вашей системы (при наличии сверьте SHA-256 с `checksums.txt`):
 - **Windows (64-bit):** `CloudVault.exe`
-- **Linux (64-bit):** `cloudvault-linux-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
+- **Linux (x86_64):** `cloudvault-linux-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
+- **Linux (ARM64):** `cloudvault-linux-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
 - **macOS (Apple Silicon):** `cloudvault-darwin-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
+- **macOS (Intel):** `cloudvault-darwin-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
 
 Создайте любую удобную папку (например, `C:\Apps\CloudVault\`) и положите туда исполняемый файл. Рядом создайте подпапку `deps\`.
 
@@ -124,7 +126,7 @@ bash install.sh --dir "$HOME/Apps/cloudvault"
    - монтируется виртуальный диск (на Windows по умолчанию **`T:`**).
 5. **По желанию:**
    - Во вкладке **Настройки** включите **шифрование** (`Chunked AES-256-GCM` + шифрованный индекс имён). Запомните пароль — восстановить данные без него невозможно.
-   - Во вкладке **Синхронизация** загрузите список чатов и включите автоимпорт из **Избранного (`Saved Messages`)** / групп / каналов в `/Telegram/<Чат>/<Категория>` (при желании отметьте раскладку «Избранного» по отдельным каналам-категориям во вкладке `CloudVault`).
+   - Во вкладке **Синхронизация** загрузите список чатов и включите автоимпорт из **Избранного (`Saved Messages`)** / групп / каналов в `/Telegram/<Чат>/<Категория>` (при желании отметьте раскладку «Избранного» по отдельным каналам-категориям во вкладке `CloudVault` — пересланные файлы не шифруются).
 
 ---
 
@@ -196,7 +198,9 @@ go build -ldflags "-H=windowsgui -s -w -X cloudvault/internal/engine.AppVersion=
 
 # Кросс-компиляция под Linux и macOS
 $env:GOOS="linux";  $env:GOARCH="amd64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-linux-amd64 ./cmd/cloudvault
+$env:GOOS="linux";  $env:GOARCH="arm64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-linux-arm64 ./cmd/cloudvault
 $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-darwin-arm64 ./cmd/cloudvault
+$env:GOOS="darwin"; $env:GOARCH="amd64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-darwin-amd64 ./cmd/cloudvault
 ```
 
 Релизные бинарники и `checksums.txt` собираются автоматически через [GitHub Actions](.github/workflows/release.yml) при пуше тега `v*`.
@@ -206,6 +210,34 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -ldflags "-s -w -X cloudvault/
 - `--hidden` — старт свёрнутым в системный трей
 - `--no-tray` — запуск без иконки в трее (для Linux/серверов)
 - `--data-dir <path>` — переопределить каталог данных
+
+### Фоновый сервис Linux (`systemd --user`)
+
+Сохраните файл в `~/.config/systemd/user/cloudvault.service` (предварительно один раз войдите в аккаунт интерактивно, чтобы сохранилась сессия):
+
+```ini
+[Unit]
+Description=CloudVault Drive (headless WebDAV/FUSE mount)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/cloudvault-drive/cloudvault --no-tray --hidden
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+Environment=XDG_CONFIG_HOME=%h/.config
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now cloudvault.service
+journalctl --user -u cloudvault.service -f
+```
 
 ## Удаление
 

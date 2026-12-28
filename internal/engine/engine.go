@@ -101,9 +101,10 @@ type State struct {
 	CacheSizeGB    int               `json:"cacheSizeGB"`
 	CacheDir       string            `json:"cacheDir"`
 	PreviewCacheMB int               `json:"previewCacheMB"`
-	AutoMount      bool              `json:"autoMount"`
-	AutoStart      bool              `json:"autoStart"`
-	Language       string            `json:"language"`
+	AutoMount          bool              `json:"autoMount"`
+	AutoStart          bool              `json:"autoStart"`
+	AutoStartSupported bool              `json:"autoStartSupported"`
+	Language           string            `json:"language"`
 	Vault          VaultState        `json:"vault"`
 	Stats          index.Stats       `json:"stats"`
 	Transfers      []webdav.Transfer `json:"transfers"`
@@ -423,9 +424,10 @@ func (e *Engine) State() State {
 		CacheSizeGB:      e.cfg.CacheSizeGB,
 		CacheDir:         cacheDir,
 		PreviewCacheMB:   *e.cfg.PreviewCacheMB,
-		AutoMount:        *e.cfg.AutoMount,
-		AutoStart:        e.cfg.AutoStart,
-		Language:         e.cfg.Language,
+		AutoMount:          *e.cfg.AutoMount,
+		AutoStart:          e.cfg.AutoStart,
+		AutoStartSupported: autostartSupported(),
+		Language:           e.cfg.Language,
 		Vault:            vaultSt,
 		Stats:            e.index.Stats(),
 		Transfers:        transfers,
@@ -1762,7 +1764,12 @@ func (e *Engine) SyncNow() error {
 				e.emit()
 			})
 			if ferr != nil && ctx.Err() == nil {
-				e.Log("Sort saved error: " + storage.FormatError(ferr).Error())
+				msg := storage.FormatError(ferr).Error()
+				if strings.HasPrefix(msg, "Sort saved (") {
+					e.Log(msg)
+				} else {
+					e.Log("Sort saved error: " + msg)
+				}
 			}
 			forwarded = fwd
 			if forwarded > 0 {
@@ -1995,7 +2002,7 @@ func (e *Engine) UpdateSettings(p SettingsPatch) (remountNeeded bool, err error)
 	if p.AutoMount != nil {
 		e.cfg.AutoMount = p.AutoMount
 	}
-	if p.AutoStart != nil {
+	if p.AutoStart != nil && autostartSupported() {
 		e.cfg.AutoStart = *p.AutoStart
 		_ = setAutostart(*p.AutoStart)
 	}

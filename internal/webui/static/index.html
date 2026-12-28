@@ -30,7 +30,8 @@
   <div id="updateBanner" class="banner hidden">
     <span id="updateText"></span>
     <div class="banner-actions">
-      <button class="btn primary sm" id="btnUpdateOpen" data-i18n="update_open">Открыть релиз</button>
+      <button class="btn primary sm" id="btnUpdateCopy" data-i18n="update_copy">Скопировать команду обновления</button>
+      <button class="btn ghost sm" id="btnUpdateOpen" data-i18n="update_open">Открыть релиз</button>
       <button class="btn ghost sm" id="btnUpdateSkip" data-i18n="update_skip">Пропустить</button>
     </div>
   </div>
@@ -199,7 +200,7 @@
           </select>
           <input id="inSyncInterval" type="number" min="5" max="1440" value="15">
           <input id="inSyncTime" type="time" value="03:00">
-          <label class="switch span-2"><input type="checkbox" id="chkSortSaved"><span data-i18n="sort_saved_channels">Раскладывать «Избранное» по каналам-категориям во вкладке CloudVault (серверная пересылка, оригиналы сохраняются)</span></label>
+          <label class="switch span-2"><input type="checkbox" id="chkSortSaved"><span data-i18n="sort_saved_channels">Раскладывать «Избранное» по каналам-категориям во вкладке CloudVault (серверная пересылка, оригиналы сохраняются — пересланные файлы не шифруются)</span></label>
         </div>
         <div class="btn-row">
           <button class="btn ghost sm" id="btnLoadDialogs" data-i18n="load_dialogs">Загрузить список чатов</button>
@@ -256,7 +257,7 @@
         <h2 data-i18n="storage_opts">Диск, кэш и автозапуск</h2>
         <div class="form-grid">
           <label class="switch"><input type="checkbox" id="chkAutoMount"><span data-i18n="opt_automount">Подключать диск при входе</span></label>
-          <label class="switch"><input type="checkbox" id="chkAutoStart"><span data-i18n="opt_autostart">Запускать вместе с ОС</span></label>
+          <label class="switch" id="wrapAutoStart"><input type="checkbox" id="chkAutoStart"><span data-i18n="opt_autostart">Запускать вместе с ОС</span></label>
           <label class="switch"><input type="checkbox" id="chkThumbs"><span data-i18n="opt_thumbs">Прогрев миниатюр (native COM)</span></label>
           <label class="switch"><input type="checkbox" id="chkTgFolder"><span data-i18n="opt_tg_folder">Папка чатов «CloudVault» в Telegram</span></label>
           <label class="switch span-2"><input type="checkbox" id="chkArchiveCh"><span data-i18n="opt_archive_ch">Убирать каналы диска в архив (не засорять «Все чаты»)</span></label>

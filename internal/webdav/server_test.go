@@ -278,3 +278,129 @@ func TestWebDAVAuthEncryptRangeAndZeroReupload(t *testing.T) {
 		t.Fatalf("expected orphan blob deleted; got %d blobs", nBlobs)
 	}
 }
+
+func TestWebDAVPercentNamesRangeErrorsAndMTime(t *testing.T) {
+	idx := index.NewStore("")
+	back := newMemBackend()
+	srv := NewServer(idx, back, "tok", "cv", "pass", Hooks{}, nil, nil)
+	port, err := srv.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	// 1. Literal percent sequence in filename must not be double-unescaped.
+	literalPath := "/docs/100%25 done%20report.txt"
+	rawEscaped := "/docs/100%2525%20done%2520report.txt"
+	body := []byte("0123456789abcdef")
+	mtimeSec := int64(1700000123)
+
+	req, _ := http.NewRequest("PUT", base+rawEscaped, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("X-OC-Mtime", fmt.Sprintf("%d", mtimeSec))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT percent file failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+
+	node := idx.Get(literalPath)
+	if node == nil {
+		t.Fatalf("expected node stored at literal path %q", literalPath)
+	}
+	if node.MTime != mtimeSec*1000 {
+		t.Fatalf("expected X-OC-Mtime preserved (%d), got %d", mtimeSec*1000, node.MTime)
+	}
+
+	// COPY Destination with literal %25 must not be double-unescaped either.
+	destLiteral := "/docs/copy 50%25.txt"
+	destEscaped := base + "/docs/copy%2050%2525.txt"
+	req, _ = http.NewRequest("COPY", base+rawEscaped, nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Destination", destEscaped)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("COPY percent file failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+	if idx.Get(destLiteral) == nil {
+		t.Fatalf("expected copied node at literal path %q", destLiteral)
+	}
+
+	// 2. Last-Modified on PUT and PROPPATCH getlastmodified update MTime.
+	lm := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+	req, _ = http.NewRequest("PUT", base+"/docs/lm.txt", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Last-Modified", lm.Format(http.TimeFormat))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT Last-Modified failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+	if got := idx.Get("/docs/lm.txt").MTime; got != lm.UnixMilli() {
+		t.Fatalf("expected Last-Modified %d, got %d", lm.UnixMilli(), got)
+	}
+
+	patched := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	xmlBody := fmt.Sprintf(`<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:getlastmodified>%s</D:getlastmodified></D:prop></D:set></D:propertyupdate>`, patched.Format(http.TimeFormat))
+	req, _ = http.NewRequest("PROPPATCH", base+"/docs/lm.txt", bytes.NewBufferString(xmlBody))
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusMultiStatus {
+		t.Fatalf("PROPPATCH failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+	if got := idx.Get("/docs/lm.txt").MTime; got != patched.UnixMilli() {
+		t.Fatalf("expected PROPPATCH mtime %d, got %d", patched.UnixMilli(), got)
+	}
+
+	// 3. Range overflow / invalid numbers must return 416 instead of silently succeeding.
+	for _, bad := range []string{
+		"bytes=99999999999999999999999999-",
+		"bytes=-99999999999999999999999999",
+		"bytes=0-99999999999999999999999999",
+		"bytes=-0",
+		"bytes=10-5",
+	} {
+		req, _ = http.NewRequest("GET", base+rawEscaped, nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set("Range", bad)
+		resp, err = http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("Range %q: expected 416, got %d", bad, resp.StatusCode)
+		}
+	}
+
+	// Suffix range bytes=-5 returns the last 5 bytes.
+	req, _ = http.NewRequest("GET", base+rawEscaped, nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Range", "bytes=-5")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("suffix Range failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(got) != "bcdef" {
+		t.Fatalf("expected suffix 'bcdef', got %q", string(got))
+	}
+
+	// Malformed empty range "bytes=-" is ignored and serves 200 OK full body.
+	req, _ = http.NewRequest("GET", base+rawEscaped, nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Range", "bytes=-")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("empty Range failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	got, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !bytes.Equal(got, body) {
+		t.Fatalf("expected full body for bytes=-, got %q", string(got))
+	}
+}

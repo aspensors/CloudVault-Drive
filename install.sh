@@ -36,12 +36,20 @@ case "$OS-$ARCH" in
     CV_ASSET="cloudvault-linux-amd64"
     RC_PATTERN="linux-amd64.zip"
     ;;
+  linux-aarch64|linux-arm64)
+    CV_ASSET="cloudvault-linux-arm64"
+    RC_PATTERN="linux-arm64.zip"
+    ;;
   darwin-arm64|darwin-aarch64)
     CV_ASSET="cloudvault-darwin-arm64"
     RC_PATTERN="osx-arm64.zip"
     ;;
+  darwin-x86_64|darwin-amd64)
+    CV_ASSET="cloudvault-darwin-amd64"
+    RC_PATTERN="osx-amd64.zip"
+    ;;
   *)
-    echo "Prebuilt binary is currently published for linux-amd64 and darwin-arm64 (got $OS-$ARCH)."
+    echo "Prebuilt binaries are published for linux-amd64, linux-arm64, darwin-arm64, and darwin-amd64 (got $OS-$ARCH)."
     echo "Build from source: go build -o cloudvault ./cmd/cloudvault"
     exit 1
     ;;
@@ -93,7 +101,7 @@ sys.exit(0 if got.lower() == sys.argv[2].lower() else 1)
 ' "$file" "$exp")" || {
         rm -f -- "$file"
         echo "SHA-256 mismatch for $label!" >&2
-        exit 1
+        return 1
       }
       echo "  [OK] SHA-256 verified: $act"
       ;;
@@ -169,7 +177,7 @@ if [ "$NEED_CV" -eq 1 ]; then
   fi
   TMP_BIN="$CV_BIN.download"
   curl -fL "$CV_URL" -o "$TMP_BIN"
-  verify_sha256 "$TMP_BIN" "$CV_DIGEST" "$CV_ASSET"
+  verify_sha256 "$TMP_BIN" "$CV_DIGEST" "$CV_ASSET" || exit 1
   chmod +x "$TMP_BIN"
   mv "$TMP_BIN" "$CV_BIN"
   printf '%s\n' "$CV_TAG" > "$VER_FILE"
@@ -260,12 +268,13 @@ if [ -d "$INSTALL_DIR" ]; then
     echo "  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact."
   else
     EXTRA_ITEMS=()
+    EXTRA_COUNT=0
     shopt -s nullglob dotglob
     for item in "$REAL_DIR"/*; do
       base="$(basename "$item")"
       case "$base" in
         .|..|cloudvault|.cloudvault-version|.env|portable|CloudVault-data|deps|*.download|*.tmp|*.old|cloudvault~) ;;
-        *) EXTRA_ITEMS+=("$item") ;;
+        *) EXTRA_ITEMS+=("$item"); EXTRA_COUNT=$((EXTRA_COUNT + 1)) ;;
       esac
     done
     if [ -d "$REAL_DIR/deps" ]; then
@@ -273,20 +282,20 @@ if [ -d "$INSTALL_DIR" ]; then
         base="$(basename "$item")"
         case "$base" in
           .|..|rclone) ;;
-          *) EXTRA_ITEMS+=("$item") ;;
+          *) EXTRA_ITEMS+=("$item"); EXTRA_COUNT=$((EXTRA_COUNT + 1)) ;;
         esac
       done
     fi
     shopt -u nullglob dotglob
 
-    if [ "${#EXTRA_ITEMS[@]}" -gt 0 ]; then
+    if [ "$EXTRA_COUNT" -gt 0 ]; then
       echo "  Found extra file(s) outside the CloudVault allowlist:"
       for item in "${EXTRA_ITEMS[@]}"; do
         echo "    [EXTRA] $item"
       done
       if [ "$CHECK_ONLY" -eq 1 ]; then
         echo "  [INFO] Run without --check-only to review and optionally remove these items."
-      elif confirm "Remove these ${#EXTRA_ITEMS[@]} extra item(s) from $REAL_DIR?"; then
+      elif confirm "Remove these $EXTRA_COUNT extra item(s) from $REAL_DIR?"; then
         for item in "${EXTRA_ITEMS[@]}"; do
           remove_or_report "$item"
         done

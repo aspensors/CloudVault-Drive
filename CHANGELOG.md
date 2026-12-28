@@ -2,6 +2,25 @@
 
 All notable changes to **CloudVault Drive** are documented in this file.
 
+## [v1.0.6](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.0.6) — 2026-12-28
+
+### Added
+- **Multi-arch release builds:** added `cloudvault-linux-arm64` and `cloudvault-darwin-amd64` to GitHub Actions CI, Release workflow, `checksums.txt`, and `install.sh`.
+- **Transfer speed & ETA:** active transfers now display live throughput (`MB/s` / `KB/s`), estimated time remaining, and queued state.
+- **Copy update command button:** added a one-click copy button inside the new-release banner using the validated OS-specific installer command (`install.ps1` / `install.sh`).
+- **Upload `mtime` preservation:** WebDAV `PUT` now preserves `X-OC-Mtime` / `Last-Modified` headers and `PROPPATCH` persists `getlastmodified` / `Win32LastModifiedTime`.
+- **Tray EN/RU localization:** Windows system tray menu now follows the selected UI language.
+- **Documentation:** added a `systemd --user` service example for `--no-tray` in `README.md` and `README_RU.md`, plus a UI/docs note clarifying that files forwarded from Saved Messages are not encrypted.
+
+### Fixed
+- **Double `PathUnescape` in WebDAV:** stopped double-decoding `r.URL.Path` and `Destination` headers so filenames containing `%` (e.g. `100%25.txt`) round-trip accurately.
+- **WebDAV `Range` parsing:** anchored `bytes=` header regex and checked `strconv.ParseInt` errors so overflows and invalid bounds return `416 Range Not Satisfiable` instead of silently succeeding.
+- **Preview cache concurrency:** replaced shared `target + ".tmp"` with `os.CreateTemp` in `PreviewCache.Put` to avoid concurrent write races.
+- **Windows single-instance mutex & focus:** scoped the mutex and tray window class by normalized `dataDir` hash and raised the existing window via `AllowSetForegroundWindow` + `WM_APP+2` on repeat launch.
+- **Autostart UI on Linux/macOS:** hid the Windows-only autostart checkbox via `autoStartSupported` when unsupported.
+- **Installer (`install.sh`):** replaced `exit 1` with `return 1` in `verify_sha256` (so `$TMP_EXT` cleans up on rclone checksum mismatch) and avoided empty-array `set -u` failures on Bash 3.2 with `EXTRA_COUNT`.
+- **Syncer `FLOOD_WAIT` error & logging:** `SortSavedToChannels` now returns contextual unrecovered `FLOOD_WAIT` errors without emitting duplicate log lines.
+
 ## [v1.0.5](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.0.5) — 2026-12-27
 
 ### Fixed

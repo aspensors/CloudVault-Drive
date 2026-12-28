@@ -102,8 +102,8 @@ func TestSortSavedToChannelsHandlesLongFloodWait(t *testing.T) {
 	}
 	var logs []string
 	n, err := SortSavedToChannels(context.Background(), back, idx, chFor, func(s string) { logs = append(logs, s) })
-	if err == nil || !strings.Contains(err.Error(), "FLOOD_WAIT") {
-		t.Fatalf("expected FLOOD_WAIT error on long FLOOD_WAIT, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "FLOOD_WAIT") || !strings.Contains(err.Error(), "Music forward") {
+		t.Fatalf("expected contextual FLOOD_WAIT error on long FLOOD_WAIT, got %v", err)
 	}
 	if n != 0 {
 		t.Fatalf("expected 0 forwarded on FLOOD_WAIT, got %d", n)
@@ -111,8 +111,8 @@ func TestSortSavedToChannelsHandlesLongFloodWait(t *testing.T) {
 	if idx.Meta().Sync != nil && len(idx.Meta().Sync.SavedSorted) != 0 {
 		t.Fatal("FLOOD_WAIT item must not be marked as forwarded")
 	}
-	if len(logs) == 0 {
-		t.Fatal("expected FLOOD_WAIT warning logged")
+	if len(logs) != 0 {
+		t.Fatalf("expected no duplicate log when returning FLOOD_WAIT error, got %v", logs)
 	}
 }
 

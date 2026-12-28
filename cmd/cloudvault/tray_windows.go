@@ -212,7 +212,7 @@ func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bo
 	smallIcon, bigIcon := loadAppIcons(dataDir)
 
 	// Start native system tray on its own message-loop thread.
-	go runTrayLoop(smallIcon)
+	go runTrayLoop(smallIcon, dataDir)
 
 	go func() {
 		<-sigCh
@@ -269,11 +269,11 @@ func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bo
 	shutdown()
 }
 
-func runTrayLoop(hIcon uintptr) {
+func runTrayLoop(hIcon uintptr, dataDir string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	className, _ := syscall.UTF16PtrFromString("CloudVaultDriveTray")
+	className, _ := syscall.UTF16PtrFromString(trayWindowClass(dataDir))
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 
 	wc := wndClassExW{
@@ -327,6 +327,9 @@ func trayWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			showTrayMenu(hwnd)
 		}
 		return 0
+	case wmShowUI:
+		showMainWindow()
+		return 0
 	case wmCommand:
 		handleTrayCommand(wParam & 0xFFFF)
 		return 0
@@ -354,15 +357,27 @@ func showTrayMenu(hwnd uintptr) {
 	}
 
 	st := trayEngine.State()
-	appendItem(cmdOpenUI, "Открыть CloudVault Drive")
-	if st.Mounted != nil {
-		appendItem(cmdOpenDrive, "Открыть диск "+st.Mounted.Target+":")
-		appendItem(cmdUnmount, "Отключить диск")
-	} else if st.Status == "connected" {
-		appendItem(cmdMount, "Подключить диск")
+	if st.Language == "en" {
+		appendItem(cmdOpenUI, "Open CloudVault Drive")
+		if st.Mounted != nil {
+			appendItem(cmdOpenDrive, "Open drive "+st.Mounted.Target+":")
+			appendItem(cmdUnmount, "Unmount drive")
+		} else if st.Status == "connected" {
+			appendItem(cmdMount, "Mount drive")
+		}
+		appendSep()
+		appendItem(cmdQuit, "Quit")
+	} else {
+		appendItem(cmdOpenUI, "Открыть CloudVault Drive")
+		if st.Mounted != nil {
+			appendItem(cmdOpenDrive, "Открыть диск "+st.Mounted.Target+":")
+			appendItem(cmdUnmount, "Отключить диск")
+		} else if st.Status == "connected" {
+			appendItem(cmdMount, "Подключить диск")
+		}
+		appendSep()
+		appendItem(cmdQuit, "Выход")
 	}
-	appendSep()
-	appendItem(cmdQuit, "Выход")
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))

@@ -574,6 +574,30 @@ func (s *Store) ReplacePart(filePath string, partIndex int, updated PartRef) boo
 	return true
 }
 
+// SetMTime updates a node's modification time (Unix ms) if it exists and mtime > 0.
+func (s *Store) SetMTime(p string, mtime int64) bool {
+	if mtime <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	n, ok := s.nodes[KeyOf(p)]
+	if !ok {
+		s.mu.Unlock()
+		return false
+	}
+	if n.MTime == mtime {
+		s.mu.Unlock()
+		return true
+	}
+	n.MTime = mtime
+	cb := s.changedLocked()
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return true
+}
+
 // Remove deletes a file or directory tree recursively and returns removed PartRefs.
 func (s *Store) Remove(p string) ([]PartRef, error) {
 	k := KeyOf(p)

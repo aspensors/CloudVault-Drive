@@ -8,7 +8,7 @@
 
 A lightweight cross-platform (Windows / macOS / Linux) **Go** client (`gotd/td` + `rclone` + WinFsp/FUSE) that mounts your Telegram account as a virtual drive with no file-size limit and full authenticated encryption for both file contents and the filename index.
 
-Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.0.5**).
+Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.0.6**).
 
 > **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Not affiliated with Telegram, Xerife Tech, or dimzfrantic. See [NOTICE](NOTICE).
 
@@ -74,8 +74,10 @@ Default install path: `~/.local/share/cloudvault-drive/` (`cloudvault` and `deps
 ### Step 1. Download CloudVault Drive
 Open [Releases → latest](https://github.com/aspensors/CloudVault-Drive/releases/latest) and download the binary for your OS (and verify against `checksums.txt` when present):
 - **Windows (64-bit):** `CloudVault.exe`
-- **Linux (64-bit):** `cloudvault-linux-amd64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
+- **Linux (x86_64):** `cloudvault-linux-amd64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
+- **Linux (ARM64):** `cloudvault-linux-arm64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
 - **macOS (Apple Silicon):** `cloudvault-darwin-arm64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
+- **macOS (Intel):** `cloudvault-darwin-amd64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
 
 Place the executable in any folder (for example, `C:\Apps\CloudVault\`) and create a `deps\` subfolder next to it.
 
@@ -124,7 +126,7 @@ Place the executable in any folder (for example, `C:\Apps\CloudVault\`) and crea
    - mounts the virtual drive (default **`T:`** on Windows).
 5. **Optional:**
    - In **Settings**, enable **encryption** (`Chunked AES-256-GCM` + encrypted filename index). Save your password safely — lost passwords cannot be recovered.
-   - In **Sync**, load your dialogs and enable auto-import from **Saved Messages**, groups, or channels into `/Telegram/<Chat>/<Category>` (and optionally enable **Sort Saved Messages into category channels** to forward them server-side into private channels inside the `CloudVault` tab).
+   - In **Sync**, load your dialogs and enable auto-import from **Saved Messages**, groups, or channels into `/Telegram/<Chat>/<Category>` (and optionally enable **Sort Saved Messages into category channels** to forward them server-side into private channels inside the `CloudVault` tab — note: forwarded files are not encrypted).
 
 ---
 
@@ -196,7 +198,9 @@ go build -ldflags "-H=windowsgui -s -w -X cloudvault/internal/engine.AppVersion=
 
 # Cross-compile for Linux and macOS
 $env:GOOS="linux";  $env:GOARCH="amd64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-linux-amd64 ./cmd/cloudvault
+$env:GOOS="linux";  $env:GOARCH="arm64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-linux-arm64 ./cmd/cloudvault
 $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-darwin-arm64 ./cmd/cloudvault
+$env:GOOS="darwin"; $env:GOARCH="amd64"; go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=dev" -o dist/cloudvault-darwin-amd64 ./cmd/cloudvault
 ```
 
 Release binaries and `checksums.txt` are built automatically by [GitHub Actions](.github/workflows/release.yml) whenever a `v*` tag is pushed.
@@ -206,6 +210,34 @@ Release binaries and `checksums.txt` are built automatically by [GitHub Actions]
 - `--hidden` — start minimized to the system tray
 - `--no-tray` — run without a tray icon (useful on headless Linux)
 - `--data-dir <path>` — override the data directory
+
+### Linux Background Service (`systemd --user`)
+
+Save the unit below to `~/.config/systemd/user/cloudvault.service` (after signing in once interactively so your session is stored):
+
+```ini
+[Unit]
+Description=CloudVault Drive (headless WebDAV/FUSE mount)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/cloudvault-drive/cloudvault --no-tray --hidden
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+Environment=XDG_CONFIG_HOME=%h/.config
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now cloudvault.service
+journalctl --user -u cloudvault.service -f
+```
 
 ## Uninstall
 
