@@ -55,6 +55,51 @@ for tool in curl python3; do
   fi
 done
 
+# Bash 3.2-safe semver less-than comparison (avoids Bash 4+ parameter expansions).
+ver_lt() {
+  python3 -c '
+import re, sys
+def parse(v):
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", v or "")
+    if not m:
+        return None
+    parts = [int(x) for x in m.groups() if x is not None]
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts)
+a, b = parse(sys.argv[1]), parse(sys.argv[2])
+sys.exit(0 if (a is not None and b is not None and a < b) else 1)
+' "$1" "$2"
+}
+
+# Bash 3.2-safe SHA-256 verification via python3 (no ${VAR,,}).
+verify_sha256() {
+  local file="$1"
+  local digest="$2"
+  local label="$3"
+  case "$digest" in
+    sha256:*)
+      local exp="${digest#sha256:}"
+      local act
+      act="$(python3 -c '
+import hashlib, sys
+h = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(1048576), b""):
+        h.update(chunk)
+got = h.hexdigest()
+print(got)
+sys.exit(0 if got.lower() == sys.argv[2].lower() else 1)
+' "$file" "$exp")" || {
+        rm -f -- "$file"
+        echo "SHA-256 mismatch for $label!" >&2
+        exit 1
+      }
+      echo "  [OK] SHA-256 verified: $act"
+      ;;
+  esac
+}
+
 echo "================================================="
 echo "  CloudVault Drive — Installer & Dependency Check"
 echo "  Target folder: $INSTALL_DIR"
@@ -109,7 +154,7 @@ NEED_CV=0
 if [ ! -x "$CV_BIN" ]; then
   echo "  [INSTALL] cloudvault is not installed. Latest: $CV_TAG"
   [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
-elif [ "$LOCAL_VER" != "$CV_TAG" ]; then
+elif [ -z "$LOCAL_VER" ] || ver_lt "$LOCAL_VER" "$CV_TAG"; then
   echo "  [UPDATE] Auto-updating CloudVault Drive: ${LOCAL_VER:-unknown} -> $CV_TAG"
   [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
 else
@@ -124,16 +169,7 @@ if [ "$NEED_CV" -eq 1 ]; then
   fi
   TMP_BIN="$CV_BIN.download"
   curl -fL "$CV_URL" -o "$TMP_BIN"
-  if [[ "$CV_DIGEST" == sha256:* ]]; then
-    EXP="${CV_DIGEST#sha256:}"
-    ACT="$(python3 -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$TMP_BIN")"
-    if [ "${EXP,,}" != "${ACT,,}" ]; then
-      rm -f "$TMP_BIN"
-      echo "SHA-256 mismatch for $CV_ASSET!" >&2
-      exit 1
-    fi
-    echo "  [OK] SHA-256 verified: $ACT"
-  fi
+  verify_sha256 "$TMP_BIN" "$CV_DIGEST" "$CV_ASSET"
   chmod +x "$TMP_BIN"
   mv "$TMP_BIN" "$CV_BIN"
   printf '%s\n' "$CV_TAG" > "$VER_FILE"
@@ -163,7 +199,7 @@ NEED_RC=0
 if [ -z "$ACTIVE_RC" ]; then
   echo "  [MISSING] rclone not found. Latest: $RC_TAG"
   confirm "Download rclone $RC_TAG into $DEPS_DIR?" && NEED_RC=1 || true
-elif [ -n "$LOCAL_RC_VER" ] && [ "${LOCAL_RC_VER#v}" != "${RC_TAG#v}" ]; then
+elif [ -n "$LOCAL_RC_VER" ] && ver_lt "$LOCAL_RC_VER" "$RC_TAG"; then
   echo "  [UPDATE] rclone: $LOCAL_RC_VER -> $RC_TAG ($ACTIVE_RC)"
   confirm "Download updated rclone $RC_TAG into $DEPS_DIR?" && NEED_RC=1 || true
 else
@@ -175,16 +211,7 @@ if [ "$NEED_RC" -eq 1 ]; then
   TMP_ZIP="$(mktemp -t rclone-XXXXXX.zip)"
   TMP_EXT="$(mktemp -d -t rclone-ext-XXXXXX)"
   curl -fL "$RC_URL" -o "$TMP_ZIP"
-  if [[ "$RC_DIGEST" == sha256:* ]]; then
-    EXP="${RC_DIGEST#sha256:}"
-    ACT="$(python3 -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$TMP_ZIP")"
-    if [ "${EXP,,}" != "${ACT,,}" ]; then
-      rm -rf "$TMP_ZIP" "$TMP_EXT"
-      echo "SHA-256 mismatch for rclone!" >&2
-      exit 1
-    fi
-    echo "  [OK] SHA-256 verified: $ACT"
-  fi
+  verify_sha256 "$TMP_ZIP" "$RC_DIGEST" "rclone" || { rm -rf "$TMP_EXT"; exit 1; }
   python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP_ZIP" "$TMP_EXT"
   RC_FOUND="$(find "$TMP_EXT" -type f -name rclone | head -n1)"
   cp "$RC_FOUND" "$LOCAL_RC"
@@ -193,7 +220,7 @@ if [ "$NEED_RC" -eq 1 ]; then
   echo "  [DONE] Installed $LOCAL_RC ($RC_TAG)"
 fi
 
-# 4. Clean up obsolete/temporary files while keeping essentials (.env, Telegram data, binaries)
+# 4. Clean up known temporary leftovers automatically; ask [y/N] before removing unknown extra files.
 echo ""
 echo "==> Cleaning up obsolete/temporary files (preserving .env, Telegram session, config & index)"
 REMOVED=0
@@ -209,25 +236,36 @@ remove_or_report() {
   fi
 }
 
+is_protected_dir() {
+  case "$1" in
+    /|"$HOME"|"${XDG_DATA_HOME:-$HOME/.local/share}"|"$HOME/Desktop"|"$HOME/Downloads"|"$HOME/Documents"|"$HOME/Music"|"$HOME/Pictures"|"$HOME/Videos"|/Applications|/usr/local|/usr/local/bin)
+      return 0 ;;
+  esac
+  return 1
+}
+
 if [ -d "$INSTALL_DIR" ]; then
   REAL_DIR="$(cd "$INSTALL_DIR" && pwd)"
-  # Always remove known temp leftovers.
-  for f in "$REAL_DIR"/*.download "$REAL_DIR"/*.tmp "$REAL_DIR"/*.old "$REAL_DIR"/*~; do
+  # Always remove known CloudVault temp leftovers.
+  shopt -s nullglob
+  for f in "$REAL_DIR"/*.download "$REAL_DIR"/*.tmp "$REAL_DIR"/*.old "$REAL_DIR"/cloudvault~; do
     [ -e "$f" ] || continue
     remove_or_report "$f"
   done
+  shopt -u nullglob
 
-  if [ "$REAL_DIR" = "/" ] || [ "$REAL_DIR" = "$HOME" ] || [ "$REAL_DIR" = "${XDG_DATA_HOME:-$HOME/.local/share}" ]; then
-    echo "  [SKIP] '$REAL_DIR' is a user/system root — only temp leftovers were cleaned."
+  if is_protected_dir "$REAL_DIR"; then
+    echo "  [SKIP] '$REAL_DIR' is a user/system folder — only temp leftovers were cleaned."
   elif [ -d "$REAL_DIR/.git" ] || [ -f "$REAL_DIR/go.mod" ]; then
     echo "  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact."
   else
+    EXTRA_ITEMS=()
     shopt -s nullglob dotglob
     for item in "$REAL_DIR"/*; do
       base="$(basename "$item")"
       case "$base" in
-        .|..|cloudvault|.cloudvault-version|.env|portable|CloudVault-data|deps) ;;
-        *) remove_or_report "$item" ;;
+        .|..|cloudvault|.cloudvault-version|.env|portable|CloudVault-data|deps|*.download|*.tmp|*.old|cloudvault~) ;;
+        *) EXTRA_ITEMS+=("$item") ;;
       esac
     done
     if [ -d "$REAL_DIR/deps" ]; then
@@ -235,11 +273,27 @@ if [ -d "$INSTALL_DIR" ]; then
         base="$(basename "$item")"
         case "$base" in
           .|..|rclone) ;;
-          *) remove_or_report "$item" ;;
+          *) EXTRA_ITEMS+=("$item") ;;
         esac
       done
     fi
     shopt -u nullglob dotglob
+
+    if [ "${#EXTRA_ITEMS[@]}" -gt 0 ]; then
+      echo "  Found extra file(s) outside the CloudVault allowlist:"
+      for item in "${EXTRA_ITEMS[@]}"; do
+        echo "    [EXTRA] $item"
+      done
+      if [ "$CHECK_ONLY" -eq 1 ]; then
+        echo "  [INFO] Run without --check-only to review and optionally remove these items."
+      elif confirm "Remove these ${#EXTRA_ITEMS[@]} extra item(s) from $REAL_DIR?"; then
+        for item in "${EXTRA_ITEMS[@]}"; do
+          remove_or_report "$item"
+        done
+      else
+        echo "  [KEPT] Extra items left untouched."
+      fi
+    fi
   fi
 fi
 

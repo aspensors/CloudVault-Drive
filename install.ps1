@@ -133,14 +133,29 @@ if (-not (Test-Path $cvExe)) {
   $needCv = (-not $CheckOnly)
 }
 
-if ($needCv) {
-  New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-  $running = Get-Process -Name 'CloudVault','cloudvault','rclone' -ErrorAction SilentlyContinue
-  if ($running) {
-    Write-Host '  Stopping running CloudVault / rclone processes to update...' -ForegroundColor Yellow
-    Stop-Process -Name 'CloudVault','cloudvault','rclone' -Force -ErrorAction SilentlyContinue
+function Stop-ScopedProcesses([string]$baseDir, [string[]]$exeNames) {
+  if (-not (Test-Path -LiteralPath $baseDir)) { return }
+  $prefix = (Resolve-Path -LiteralPath $baseDir).Path.TrimEnd('\') + '\'
+  $nameSet = @{}
+  foreach ($n in $exeNames) { $nameSet[$n.ToLowerInvariant()] = $true }
+  $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.ExecutablePath -and
+    $nameSet.ContainsKey($_.Name.ToLowerInvariant()) -and
+    $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+  }
+  if ($procs) {
+    foreach ($p in $procs) {
+      Write-Host "  Stopping $($p.Name) (PID $($p.ProcessId)) inside $baseDir..." -ForegroundColor Yellow
+      Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
     Start-Sleep -Milliseconds 800
   }
+}
+
+if ($needCv) {
+  New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+  # Only stop CloudVault (and rclone launched from this install folder) — never kill unrelated rclone processes.
+  Stop-ScopedProcesses $InstallDir @('CloudVault.exe', 'cloudvault.exe', 'rclone.exe')
   $tmpExe = "$cvExe.download"
   Write-Host "  Downloading $($cvAsset.name) ($cvLatestTag)..."
   Invoke-WebRequest -Uri $cvAsset.browser_download_url -OutFile $tmpExe -UseBasicParsing
@@ -192,6 +207,7 @@ if ($needRc -and $rcAsset) {
   Expand-Archive -Path $tmpZip -DestinationPath $tmpDir -Force
   $exe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'rclone.exe' | Select-Object -First 1
   $lic = Get-ChildItem -Path $tmpDir -Recurse -Filter 'COPYING' | Select-Object -First 1
+  Stop-ScopedProcesses $depsDir @('rclone.exe')
   Copy-Item -Path $exe.FullName -Destination $localRclone -Force
   if ($lic) { Copy-Item -Path $lic.FullName -Destination (Join-Path $depsDir 'LICENSE-rclone.txt') -Force }
   Remove-Item -Force -Path $tmpZip -ErrorAction SilentlyContinue
@@ -272,12 +288,25 @@ function Remove-OrReport([string]$targetPath) {
 
 if (Test-Path -LiteralPath $InstallDir) {
   $resolvedDir = (Resolve-Path -LiteralPath $InstallDir).Path.TrimEnd('\')
-  $unsafeRoots = @($env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:TEMP, [IO.Path]::GetPathRoot($resolvedDir)) |
-    Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() }
-  $isRootOrHome = $unsafeRoots -contains $resolvedDir.ToLowerInvariant()
+  $knownUserFolders = @(
+    $env:USERPROFILE,
+    $env:LOCALAPPDATA,
+    $env:APPDATA,
+    $env:TEMP,
+    $env:ProgramFiles,
+    ${env:ProgramFiles(x86)},
+    [Environment]::GetFolderPath('Desktop'),
+    [Environment]::GetFolderPath('MyDocuments'),
+    [Environment]::GetFolderPath('MyPictures'),
+    [Environment]::GetFolderPath('MyMusic'),
+    [Environment]::GetFolderPath('MyVideos'),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Downloads' }),
+    [IO.Path]::GetPathRoot($resolvedDir)
+  ) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() }
+  $isProtectedDir = $knownUserFolders -contains $resolvedDir.ToLowerInvariant()
   $isSourceRepo = (Test-Path -LiteralPath (Join-Path $resolvedDir '.git')) -or (Test-Path -LiteralPath (Join-Path $resolvedDir 'go.mod'))
 
-  # Always remove known temporary leftovers (safe even in a source repo).
+  # Always auto-remove known CloudVault temporary leftovers (safe even in a source repo or shared folder).
   Get-ChildItem -LiteralPath $resolvedDir -Force -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '(\.exe~|\.download|\.tmp|\.old)$' } |
     ForEach-Object { Remove-OrReport $_.FullName }
@@ -285,23 +314,40 @@ if (Test-Path -LiteralPath $InstallDir) {
     Remove-OrReport (Join-Path $depsDir 'winfsp.msi')
   }
 
-  # In a dedicated app install folder, remove anything outside the strict allowlist.
-  if ($isRootOrHome) {
-    Write-Host "  [SKIP] '$resolvedDir' is a user/system root — only temp leftovers were cleaned." -ForegroundColor Yellow
+  # Never auto-delete unknown files; skip protected/repo dirs and ask [y/N] in any other folder.
+  if ($isProtectedDir) {
+    Write-Host "  [SKIP] '$resolvedDir' is a user/system folder — only temp leftovers were cleaned." -ForegroundColor Yellow
   } elseif ($isSourceRepo) {
     Write-Host '  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact.' -ForegroundColor Yellow
   } else {
     $keepRoot = @('cloudvault.exe', '.cloudvault-version', '.env', 'portable', 'cloudvault-data', 'deps')
+    $extraItems = @()
     Get-ChildItem -LiteralPath $resolvedDir -Force -ErrorAction SilentlyContinue |
-      Where-Object { $keepRoot -notcontains $_.Name.ToLowerInvariant() } |
-      ForEach-Object { Remove-OrReport $_.FullName }
+      Where-Object {
+        ($keepRoot -notcontains $_.Name.ToLowerInvariant()) -and
+        ($_.Name -notmatch '(\.exe~|\.download|\.tmp|\.old)$')
+      } |
+      ForEach-Object { $extraItems += $_.FullName }
 
     if (Test-Path -LiteralPath $depsDir) {
-      $keepDeps = @('rclone.exe', 'license-rclone.txt')
-      if (-not $winfspReady) { $keepDeps += 'winfsp.msi' }
+      $keepDeps = @('rclone.exe', 'license-rclone.txt', 'winfsp.msi')
       Get-ChildItem -LiteralPath $depsDir -Force -ErrorAction SilentlyContinue |
         Where-Object { $keepDeps -notcontains $_.Name.ToLowerInvariant() } |
-        ForEach-Object { Remove-OrReport $_.FullName }
+        ForEach-Object { $extraItems += $_.FullName }
+    }
+
+    if ($extraItems.Count -gt 0) {
+      Write-Host '  Found extra file(s) outside the CloudVault allowlist:' -ForegroundColor Yellow
+      foreach ($item in $extraItems) {
+        Write-Host "    [EXTRA] $item" -ForegroundColor Yellow
+      }
+      if ($CheckOnly) {
+        Write-Host '  [INFO] Run without -CheckOnly to review and optionally remove these items.' -ForegroundColor Yellow
+      } elseif (Confirm-Action "Remove these $($extraItems.Count) extra item(s) from $resolvedDir?") {
+        foreach ($item in $extraItems) { Remove-OrReport $item }
+      } else {
+        Write-Host '  [KEPT] Extra items left untouched.' -ForegroundColor Green
+      }
     }
   }
 }

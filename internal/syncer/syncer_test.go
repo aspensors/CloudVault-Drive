@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/gotd/td/tgerr"
@@ -101,8 +102,8 @@ func TestSortSavedToChannelsHandlesLongFloodWait(t *testing.T) {
 	}
 	var logs []string
 	n, err := SortSavedToChannels(context.Background(), back, idx, chFor, func(s string) { logs = append(logs, s) })
-	if err != nil {
-		t.Fatalf("expected graceful nil error on long FLOOD_WAIT, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "FLOOD_WAIT") {
+		t.Fatalf("expected FLOOD_WAIT error on long FLOOD_WAIT, got %v", err)
 	}
 	if n != 0 {
 		t.Fatalf("expected 0 forwarded on FLOOD_WAIT, got %d", n)

@@ -268,7 +268,7 @@ func SortSavedToChannels(
 			fmtErr := storage.FormatError(err)
 			logFn(fmt.Sprintf("Sort saved (%s channel): %v", cat, fmtErr))
 			if strings.Contains(fmtErr.Error(), "FLOOD_WAIT") {
-				return forwardedTotal, nil
+				return forwardedTotal, fmtErr
 			}
 			continue
 		}
@@ -312,7 +312,7 @@ func SortSavedToChannels(
 				fmtErr := storage.FormatError(ferr)
 				logFn(fmt.Sprintf("Sort saved (%s forward): %v", cat, fmtErr))
 				if strings.Contains(fmtErr.Error(), "FLOOD_WAIT") {
-					return forwardedTotal, nil
+					return forwardedTotal, fmtErr
 				}
 				break
 			}

@@ -19,7 +19,7 @@ Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~1
 The installer **automatically installs/updates `CloudVault Drive`** (with SHA-256 verification), **cleans up obsolete/temporary files** in the install folder (leaving only the binary, `deps/rclone`, `.env`, portable `CloudVault-data/`, and your Telegram session/config/index untouched), and asks `[y/N]` before installing or updating system dependencies:
 1. Checks installed system dependencies and versions (**WebView2 Runtime**, **rclone**, **WinFsp** on Windows; **fuse3 / macFUSE** and **rclone** on Linux/macOS).
 2. Fetches and installs/updates the latest **CloudVault Drive** release from GitHub (SHA-256 verified; skipped in `-CheckOnly` / `--check-only` mode).
-3. Cleans up leftovers (`*.exe~`, `*.download`, `*.tmp`, `*.old`, used `winfsp.msi`, and extra files in the dedicated app folder).
+3. Automatically cleans known leftovers (`*.exe~`, `*.download`, `*.tmp`, `*.old`, used `winfsp.msi`, and stale `rclone-cache/tmp`), and asks `[y/N]` before removing any other unexpected files (while skipping user/system folders and source repos).
 4. Never deletes your Telegram keys (`.env`), config (`%APPDATA%\CloudVaultDrive\config.json`), session, or index.
 
 ### Windows (PowerShell)
