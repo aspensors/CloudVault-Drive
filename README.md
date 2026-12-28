@@ -8,7 +8,7 @@
 
 A lightweight cross-platform (Windows / macOS / Linux) **Go** client (`gotd/td` + `rclone` + WinFsp/FUSE) that mounts your Telegram account as a virtual drive with no file-size limit and full authenticated encryption for both file contents and the filename index.
 
-Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~16 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU).
+Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.0.5**).
 
 > **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Not affiliated with Telegram, Xerife Tech, or dimzfrantic. See [NOTICE](NOTICE).
 
@@ -124,7 +124,7 @@ Place the executable in any folder (for example, `C:\Apps\CloudVault\`) and crea
    - mounts the virtual drive (default **`T:`** on Windows).
 5. **Optional:**
    - In **Settings**, enable **encryption** (`Chunked AES-256-GCM` + encrypted filename index). Save your password safely — lost passwords cannot be recovered.
-   - In **Sync**, load your dialogs and enable auto-import from **Saved Messages**, groups, or channels into `/Telegram/<Chat>/<Category>`.
+   - In **Sync**, load your dialogs and enable auto-import from **Saved Messages**, groups, or channels into `/Telegram/<Chat>/<Category>` (and optionally enable **Sort Saved Messages into category channels** to forward them server-side into private channels inside the `CloudVault` tab).
 
 ---
 
@@ -160,10 +160,13 @@ Needed **only when building from source** (already compiled into release binarie
 
 ## Improvements Over Tele2Drive
 
-- **Native standalone window on Windows:** `go-webview2` (system Edge WebView2, ~16 MB instead of Electron), dark title bar, embedded icon, hide-to-tray on close.
+- **Native standalone window on Windows:** `go-webview2` (system Edge WebView2, ~14 MB instead of Electron), dark title bar, embedded icon, hide-to-tray on close.
 - **Dedicated Telegram chat folder:** automatically creates a **`CloudVault`** dialog filter tab (alongside All, Contacts, etc.) and archives drive channels (`FolderID: 1`) so they don't clutter your main chat list.
+- **Optional Saved Messages channel sorter:** forwards Saved Messages items server-side (zero re-upload, originals kept) into per-category private channels (`Photos`, `Videos`, `Music`, `Documents`, `Programs`, `Archives`, `Other`) inside the `CloudVault` tab, with automatic `FLOOD_WAIT` retry and live progress.
+- **Zero orphaned drives on Windows:** binds `rclone.exe` to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so exiting or crashing never leaves stale drive letters behind or freezes File Explorer.
+- **Reliable dialog loading & DC fallback:** real MTProto pagination + 60 s single-flight cache (no `FLOOD_WAIT` loops on 100+ dialogs), `DC 2 → 4 → 1 → 5` fallback during key validation, and human-readable errors.
 - **Lightweight & cross-platform:** pure Go (`CGO_ENABLED=0`), runs on Windows (`WinFsp`), macOS (`macFUSE`), and Linux (`FUSE3`).
-- **Faster reads:** explicit `DC: 2` startup, home-DC connection reuse (skipping redundant `client.DC` pool hops), and deduplicated index backups (`lastBackedRev`).
+- **Faster, self-healing reads:** explicit `DC: 2` startup, per-file DC caching after `FILE_MIGRATE`, continuation of short aligned Telegram blocks (eliminating premature `EOF` retries), complete-chunk preview cache validation, and quiet idle sync timestamps (`UpdateMetaQuiet`) with deduplicated index backups (`lastBackedRev`).
 - **Authenticated encryption (Chunked `AES-256-GCM`):** replaces unauthenticated `AES-256-CTR`; each `1 MiB` block has its own GCM tag (`HKDF-SHA256` per-part key + `AAD` binding salt, chunk index, and final-chunk flag) while preserving instant HTTP `Range` seeking.
 - **Encrypted filename index:** when encryption is enabled, `cloudvault-index.bin` is uploaded inside an `AES-256-GCM` envelope so Telegram cannot even read file or folder names.
 - **Process secret hygiene:** `rclone` WebDAV bearer token and RC credentials are passed via environment variables (`RCLONE_WEBDAV_BEARER_TOKEN`, `RCLONE_RC_USER`, `RCLONE_RC_PASS`) rather than CLI flags exposed in process listings.
