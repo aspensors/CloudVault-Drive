@@ -801,26 +801,32 @@
     const r = await post('/api/update/check');
     if (r.ok && !r.data.available) toast(lang === 'ru' ? 'Установлена последняя версия' : 'Up to date');
   });
+  function fallbackCopyText(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove();
+    return ok;
+  }
   $('btnUpdateCopy').addEventListener('click', async () => {
     const cmd = state && state.update && state.update.command;
     if (!cmd) return;
+    let copied = false;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(cmd);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = cmd;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
+        copied = true;
       }
-      toast(t('update_copied'));
     } catch (_) {
-      toast(t('update_copy_fail'), true);
+      copied = false;
     }
+    if (!copied) copied = fallbackCopyText(cmd);
+    toast(copied ? t('update_copied') : t('update_copy_fail'), !copied);
   });
   $('btnUpdateOpen').addEventListener('click', () => post('/api/update/open'));
   $('btnUpdateSkip').addEventListener('click', () => state && state.update && post('/api/update/ignore', { version: state.update.version }));

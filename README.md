@@ -8,7 +8,7 @@
 
 A lightweight cross-platform (Windows / macOS / Linux) **Go** client (`gotd/td` + `rclone` + WinFsp/FUSE) that mounts your Telegram account as a virtual drive with no file-size limit and full authenticated encryption for both file contents and the filename index.
 
-Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.0.6**).
+Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.0.7**).
 
 > **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Not affiliated with Telegram, Xerife Tech, or dimzfrantic. See [NOTICE](NOTICE).
 
@@ -66,6 +66,18 @@ bash install.sh --dir "$HOME/Apps/cloudvault"
 ```
 
 Default install path: `~/.local/share/cloudvault-drive/` (`cloudvault` and `deps/rclone`). Re-run the **exact same command** anytime to automatically update `cloudvault` and remove obsolete files (keeping `.env`, Telegram session, config, and index untouched).
+
+### Package Managers & Build Provenance (No `irm | iex`)
+
+- **Windows (Scoop):**
+  ```powershell
+  scoop install https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/scoop/cloudvault-drive.json
+  ```
+- **Arch Linux (`PKGBUILD`):** see [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD) (`makepkg -si` inside `packaging/arch/`).
+- **Verify build provenance** *(releases starting from the provenance-enabled release)*:
+  ```bash
+  gh attestation verify CloudVault.exe -R aspensors/CloudVault-Drive
+  ```
 
 ---
 

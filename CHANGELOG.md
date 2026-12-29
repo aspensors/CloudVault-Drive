@@ -2,6 +2,19 @@
 
 All notable changes to **CloudVault Drive** are documented in this file.
 
+## [v1.0.7](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.0.7) — 2026-12-29
+
+### Added
+- **GitHub Build Provenance:** `release.yml` now runs `actions/attest-build-provenance@v4` for all 5 release binaries and `checksums.txt` (verifiable via `gh attestation verify CloudVault.exe -R aspensors/CloudVault-Drive`).
+- **Package manifests (no `irm | iex`):** added Scoop manifest ([scoop/cloudvault-drive.json](scoop/cloudvault-drive.json)) for Windows and Arch/AUR `PKGBUILD` ([packaging/arch/PKGBUILD](packaging/arch/PKGBUILD)) for `x86_64` and `aarch64`.
+- **Live Windows tray tooltip:** shows mount state and active upload/download counts in EN/RU, updated via `WM_APP+3` on the tray thread only when the text changes.
+- **Automated Disaster Recovery test:** `TestDisasterRecoveryEncryptedIndexAndFile` verifies clean-`DataDir` recovery from an encrypted remote index envelope, wrong-password rejection, disk reload, and chunked AEAD decryption across the 1 MiB chunk boundary.
+
+### Fixed
+- **Safer WebDAV auto-remove on `ErrNotFound`:** re-checks the backing Telegram message via uncached `MessagesExist` before deleting a file from the index (prevents transient MTProto errors from dropping multi-part files).
+- **Dialog cap warning & `fileDCs` bound:** logs an explicit warning when `fetchDialogsUncached` hits the 1000-dialog cap per folder and caps `fileDCs` at 4096 entries.
+- **Clipboard fallback in WebView2:** `btnUpdateCopy` now falls back to `textarea` + `document.execCommand('copy')` when `navigator.clipboard.writeText` rejects.
+
 ## [v1.0.6](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.0.6) — 2026-12-28
 
 ### Added

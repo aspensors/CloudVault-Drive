@@ -8,7 +8,7 @@
 
 Лёгкий кроссплатформенный (Windows / macOS / Linux) клиент на **Go** (`gotd/td` + `rclone` + WinFsp/FUSE), превращающий аккаунт Telegram в виртуальный диск без лимита на размер файла и с полным шифрованием данных и индекса.
 
-Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.0.6**).
+Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.0.7**).
 
 > **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Не аффилирован с Telegram, Xerife Tech или dimzfrantic. См. [NOTICE](NOTICE).
 
@@ -66,6 +66,18 @@ bash install.sh --dir "$HOME/Apps/cloudvault"
 ```
 
 По умолчанию устанавливается в `~/.local/share/cloudvault-drive/` (`cloudvault` и `deps/rclone`). Повторный запуск **той же самой команды** автоматически обновляет `cloudvault` и удаляет всё лишнее (ключи `.env`, сессия Telegram, настройки и индекс сохраняются).
+
+### Установка через пакетные менеджеры и проверка подлинности (без `irm | iex`)
+
+- **Windows (Scoop):**
+  ```powershell
+  scoop install https://raw.githubusercontent.com/aspensors/CloudVault-Drive/main/scoop/cloudvault-drive.json
+  ```
+- **Arch Linux (`PKGBUILD`):** см. [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD) (`makepkg -si` в папке `packaging/arch/`).
+- **Проверка сборки через GitHub Build Provenance** *(для релизов со включённой аттестацией)*:
+  ```bash
+  gh attestation verify CloudVault.exe -R aspensors/CloudVault-Drive
+  ```
 
 ---
 

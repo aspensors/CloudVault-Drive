@@ -1,0 +1,26 @@
+# Maintainer: aspensors <https://github.com/aspensors/CloudVault-Drive>
+pkgname=cloudvault-drive-bin
+pkgver=1.0.6
+pkgrel=1
+pkgdesc="Lightweight Go client that mounts Telegram as a virtual drive with chunked AES-256-GCM encryption"
+arch=('x86_64' 'aarch64')
+url="https://github.com/aspensors/CloudVault-Drive"
+license=('MIT')
+depends=('fuse3' 'rclone')
+provides=('cloudvault-drive')
+conflicts=('cloudvault-drive')
+source=("LICENSE-v${pkgver}::https://raw.githubusercontent.com/aspensors/CloudVault-Drive/v${pkgver}/LICENSE")
+source_x86_64=("cloudvault-linux-amd64-v${pkgver}::${url}/releases/download/v${pkgver}/cloudvault-linux-amd64")
+source_aarch64=("cloudvault-linux-arm64-v${pkgver}::${url}/releases/download/v${pkgver}/cloudvault-linux-arm64")
+sha256sums=('f8a67d31322908612ab2dccddf063a0c785ae6fef8c12e7c221e2e8cf94742c8')
+sha256sums_x86_64=('16622105661fe2b0d61ebc903e4bac8db55cff79469f6d3d9f281bcaf69f8bbf')
+sha256sums_aarch64=('17b294a7297abceb7a6b6e8681abbcd46f4fdf12593a7508712ba87f0b0622a5')
+
+package() {
+  local bin="cloudvault-linux-amd64-v${pkgver}"
+  if [[ "$CARCH" == "aarch64" ]]; then
+    bin="cloudvault-linux-arm64-v${pkgver}"
+  fi
+  install -Dm755 "${srcdir}/${bin}" "${pkgdir}/usr/bin/cloudvault"
+  install -Dm644 "${srcdir}/LICENSE-v${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

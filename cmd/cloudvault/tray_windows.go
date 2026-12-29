@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -29,7 +30,9 @@ const (
 	wmLButtonUp   = 0x0202
 	wmRButtonUp   = 0x0205
 	wmTray        = 0x8001 // WM_APP + 1
+	wmUpdateTip   = 0x8003 // WM_APP + 3
 	nimAdd        = 0x00000000
+	nimModify     = 0x00000001
 	nimDelete     = 0x00000002
 	nifMessage    = 0x00000001
 	nifIcon       = 0x00000002
@@ -134,7 +137,83 @@ var (
 	origWndProc  uintptr
 	appQuitting  atomic.Bool
 	activeWV     webview2.WebView
+	trayNID      notifyIconDataW
+	lastTrayTip  string
 )
+
+func formatTrayTooltip(st engine.State) string {
+	en := st.Language == "en"
+	tip := "CloudVault Drive"
+	if st.Mounted != nil {
+		if en {
+			tip += " — " + st.Mounted.Target + ": mounted"
+		} else {
+			tip += " — " + st.Mounted.Target + ": подключён"
+		}
+	} else if st.Status == "connected" {
+		if en {
+			tip += " — ready"
+		} else {
+			tip += " — готов"
+		}
+	} else if st.Status == "reconnecting" {
+		if en {
+			tip += " — connecting..."
+		} else {
+			tip += " — подключение..."
+		}
+	}
+	ups, downs := 0, 0
+	for _, tr := range st.Transfers {
+		if tr.Type == "upload" {
+			ups++
+		} else if tr.Type == "download" {
+			downs++
+		}
+	}
+	if ups > 0 || downs > 0 {
+		if en {
+			if ups > 0 && downs > 0 {
+				tip += " · ↑" + strconv.Itoa(ups) + " ↓" + strconv.Itoa(downs)
+			} else if ups > 0 {
+				tip += " · uploading (" + strconv.Itoa(ups) + ")"
+			} else {
+				tip += " · downloading (" + strconv.Itoa(downs) + ")"
+			}
+		} else {
+			if ups > 0 && downs > 0 {
+				tip += " · ↑" + strconv.Itoa(ups) + " ↓" + strconv.Itoa(downs)
+			} else if ups > 0 {
+				tip += " · загрузка (" + strconv.Itoa(ups) + ")"
+			} else {
+				tip += " · скачивание (" + strconv.Itoa(downs) + ")"
+			}
+		}
+	}
+	runes := []rune(tip)
+	if len(runes) > 120 {
+		tip = string(runes[:120])
+	}
+	return tip
+}
+
+func updateTrayTooltip() {
+	if trayHwnd == 0 || trayEngine == nil {
+		return
+	}
+	next := formatTrayTooltip(trayEngine.State())
+	if next == lastTrayTip {
+		return
+	}
+	lastTrayTip = next
+	var zero [128]uint16
+	trayNID.szTip = zero
+	if utf16Tip, err := syscall.UTF16FromString(next); err == nil {
+		copy(trayNID.szTip[:], utf16Tip)
+	}
+	trayNID.uFlags = nifTip
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&trayNID)))
+}
 
 func loadAppIcons(dataDir string) (small, big uintptr) {
 	if len(appIconBytes) > 0 && dataDir != "" {
@@ -294,17 +373,35 @@ func runTrayLoop(hIcon uintptr, dataDir string) {
 	}
 	trayHwnd = hwnd
 
-	var nid notifyIconDataW
-	nid.cbSize = uint32(unsafe.Sizeof(nid))
-	nid.hWnd = hwnd
-	nid.uID = 1
-	nid.uFlags = nifMessage | nifIcon | nifTip
-	nid.uCallbackMessage = wmTray
-	nid.hIcon = hIcon
-	tip, _ := syscall.UTF16FromString("CloudVault Drive")
-	copy(nid.szTip[:], tip)
-	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
-	defer procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	trayNID = notifyIconDataW{}
+	trayNID.cbSize = uint32(unsafe.Sizeof(trayNID))
+	trayNID.hWnd = hwnd
+	trayNID.uID = 1
+	trayNID.uFlags = nifMessage | nifIcon | nifTip
+	trayNID.uCallbackMessage = wmTray
+	trayNID.hIcon = hIcon
+	lastTrayTip = formatTrayTooltip(trayEngine.State())
+	tip, _ := syscall.UTF16FromString(lastTrayTip)
+	copy(trayNID.szTip[:], tip)
+	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&trayNID)))
+	defer procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&trayNID)))
+
+	ch, unsub := trayEngine.Subscribe()
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	defer unsub()
+	go func() {
+		for {
+			select {
+			case <-ch:
+				if !appQuitting.Load() {
+					procPostMessageW.Call(hwnd, wmUpdateTip, 0, 0)
+				}
+			case <-stopWatch:
+				return
+			}
+		}
+	}()
 
 	var m msg
 	for {
@@ -329,6 +426,9 @@ func trayWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmShowUI:
 		showMainWindow()
+		return 0
+	case wmUpdateTip:
+		updateTrayTooltip()
 		return 0
 	case wmCommand:
 		handleTrayCommand(wParam & 0xFFFF)

@@ -30,15 +30,16 @@ import (
 )
 
 const (
-	ChannelTitle   = "CloudVault Drive"
-	ChannelMark    = "#cloudvault-v1"
-	FolderMark     = "#cloudvault-folder"
-	IndexFileName  = "cloudvault-index.bin"
-	readChunkSize  = 1024 * 1024      // 1 MiB (max aligned UploadGetFile limit)
-	readParallel   = 4
-	upPartSize     = 512 * 1024       // 512 KiB (max Telegram upload part)
-	upBigThreshold = 10 * 1024 * 1024 // > 10 MiB uses SaveBigFilePart
-	upParallel     = 6
+	ChannelTitle     = "CloudVault Drive"
+	ChannelMark      = "#cloudvault-v1"
+	FolderMark       = "#cloudvault-folder"
+	IndexFileName    = "cloudvault-index.bin"
+	readChunkSize    = 1024 * 1024      // 1 MiB (max aligned UploadGetFile limit)
+	readParallel     = 4
+	upPartSize       = 512 * 1024       // 512 KiB (max Telegram upload part)
+	upBigThreshold   = 10 * 1024 * 1024 // > 10 MiB uses SaveBigFilePart
+	upParallel       = 6
+	maxFileDCEntries = 4096
 )
 
 var (
@@ -1196,6 +1197,9 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 		if mig, ok := tgerr.AsType(err, "FILE_MIGRATE"); ok {
 			dcID = mig.Argument
 			t.dcMu.Lock()
+			if len(t.fileDCs) >= maxFileDCEntries {
+				t.fileDCs = make(map[string]int, 64)
+			}
 			t.fileDCs[pk] = dcID
 			t.dcMu.Unlock()
 			continue
@@ -1968,6 +1972,9 @@ func (t *TelegramClient) fetchDialogsUncached(ctx context.Context) (*dialogBundl
 			nextDate, nextID, nextPeer, ok := nextDialogOffset(dialogs, users, chats, msgs)
 			if !ok || (nextDate == offsetDate && nextID == offsetID) {
 				break
+			}
+			if page == 9 {
+				t.logFn(fmt.Sprintf("Dialog list hit 1000-dialog cap in folder %d — older chats may not appear.", folderID))
 			}
 			offsetDate, offsetID, offsetPeer = nextDate, nextID, nextPeer
 		}

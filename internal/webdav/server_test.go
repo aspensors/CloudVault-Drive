@@ -17,10 +17,11 @@ import (
 )
 
 type memBackend struct {
-	mu      sync.Mutex
-	nextID  int
-	blobs   map[int][]byte
-	deleted []int
+	mu             sync.Mutex
+	nextID         int
+	blobs          map[int][]byte
+	deleted        []int
+	existsOverride func(ids []int) ([]bool, error)
 }
 
 func newMemBackend() *memBackend {
@@ -148,8 +149,18 @@ func (m *memBackend) RenameChannel(context.Context, *config.ChatRef, string) err
 func (m *memBackend) ForwardMessages(context.Context, *config.ChatRef, []int, *config.ChatRef) ([]int, error) {
 	return nil, nil
 }
-func (m *memBackend) MessagesExist(context.Context, *config.ChatRef, []int) ([]bool, error) {
-	return nil, nil
+func (m *memBackend) MessagesExist(_ context.Context, _ *config.ChatRef, ids []int) ([]bool, error) {
+	if m.existsOverride != nil {
+		return m.existsOverride(ids)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]bool, len(ids))
+	for i, id := range ids {
+		_, ok := m.blobs[id]
+		out[i] = ok
+	}
+	return out, nil
 }
 func (m *memBackend) ChannelExists(context.Context, *config.ChatRef) bool { return true }
 func (m *memBackend) MyPrivateChannels(context.Context) ([]storage.DialogInfo, error) {
@@ -402,5 +413,62 @@ func TestWebDAVPercentNamesRangeErrorsAndMTime(t *testing.T) {
 	_ = resp.Body.Close()
 	if !bytes.Equal(got, body) {
 		t.Fatalf("expected full body for bytes=-, got %q", string(got))
+	}
+}
+
+func TestWebDAVGetErrNotFoundRechecksBeforeDelete(t *testing.T) {
+	idx := index.NewStore("")
+	back := newMemBackend()
+	srv := NewServer(idx, back, "tok", "cv", "pass", Hooks{}, nil, nil)
+	port, err := srv.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	_, _ = idx.Mkdir("/docs")
+	_, _ = idx.PutFile("/docs/keep.txt", 10, []index.PartRef{
+		{MsgID: 101, Size: 5, Owner: true},
+		{MsgID: 102, Size: 5, Owner: true},
+	}, 1000)
+
+	// 1. Transient error during MessagesExist -> file must NOT be removed.
+	back.existsOverride = func([]int) ([]bool, error) { return nil, fmt.Errorf("temporary MTProto timeout") }
+	req, _ := http.NewRequest("GET", base+"/docs/keep.txt", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if idx.Get("/docs/keep.txt") == nil {
+		t.Fatal("transient MessagesExist error must not remove file from index")
+	}
+
+	// 2. Uncached check says message still exists -> file must NOT be removed.
+	back.existsOverride = func([]int) ([]bool, error) { return []bool{true}, nil }
+	req, _ = http.NewRequest("GET", base+"/docs/keep.txt", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if idx.Get("/docs/keep.txt") == nil {
+		t.Fatal("still-present message must not remove file from index")
+	}
+
+	// 3. Uncached check confirms message deleted -> file IS removed.
+	back.existsOverride = func([]int) ([]bool, error) { return []bool{false}, nil }
+	req, _ = http.NewRequest("GET", base+"/docs/keep.txt", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if idx.Get("/docs/keep.txt") != nil {
+		t.Fatal("confirmed-deleted message should remove file from index")
 	}
 }

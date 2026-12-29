@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -167,5 +170,157 @@ func TestExportImportEncryptedMetadataSecurity(t *testing.T) {
 	}
 	if _, _, _, err := dst.ImportMetadata(otherRaw, "another-vault-pass-88"); err == nil {
 		t.Fatal("expected rejection of backup from a different vault")
+	}
+}
+
+func TestDisasterRecoveryEncryptedIndexAndFile(t *testing.T) {
+	const pass = "dr-recovery-pass-2026"
+
+	// 1. Source device creates vault, encrypts a >1 MiB file, and seals the remote index envelope.
+	mk, vault, err := crypto.CreateVault(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainFile := bytes.Repeat([]byte("DisasterRecoveryPayload-"), 60000) // ~1.44 MiB (crosses 1 MiB chunk boundary)
+	pe, err := crypto.NewPartEncryptor(mk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ciphertext bytes.Buffer
+	frames, err := pe.Write(plainFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range frames {
+		ciphertext.Write(f)
+	}
+	last, partCrypto, err := pe.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext.Write(last)
+	if bytes.Contains(ciphertext.Bytes(), []byte("DisasterRecoveryPayload-")) {
+		t.Fatal("plaintext leaked into encrypted file blob")
+	}
+
+	src := newTestEngine(t)
+	src.index.UpdateMeta(func(m *index.Meta) { m.Vault = vault })
+	_, _ = src.index.Mkdir("/Backups")
+	_, _ = src.index.PutFile("/Backups/archive.bin", int64(len(plainFile)), []index.PartRef{
+		{MsgID: 55, Size: int64(len(plainFile)), Owner: true, Crypto: partCrypto},
+	}, 1700000000000)
+	snapJSON, err := json.Marshal(src.index.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteEnvelope, err := crypto.EncryptIndexEnvelope(mk, vault, snapJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(remoteEnvelope, []byte("archive.bin")) || bytes.Contains(remoteEnvelope, []byte("Backups")) {
+		t.Fatal("plaintext path leaked into encrypted remote index")
+	}
+
+	// 2. Clean destination device (empty DataDir, no local index, no MasterKey).
+	cleanDir := t.TempDir()
+	dstCfg := &config.Config{}
+	dstCfg.Defaults()
+	dst := New(Options{DataDir: cleanDir, Config: dstCfg})
+	if dst.index.Load() {
+		t.Fatal("expected clean destination index to be empty")
+	}
+
+	// 3. Parsing remote index without MasterKey locks engine & exposes pendingVault.
+	if _, vm, perr := crypto.ParseIndexEnvelope(remoteEnvelope, nil); !errors.Is(perr, crypto.ErrVaultLocked) || vm == nil {
+		t.Fatalf("expected ErrVaultLocked with VaultMeta, got vm=%v err=%v", vm, perr)
+	} else {
+		dst.mu.Lock()
+		dst.indexLocked = true
+		dst.pendingVault = vm
+		dst.mu.Unlock()
+	}
+
+	// 4. Wrong password is rejected and keeps engine locked.
+	if err := dst.UnlockEncryption("wrong-dr-password"); !errors.Is(err, crypto.ErrWrongPassword) {
+		t.Fatalf("expected ErrWrongPassword, got %v", err)
+	}
+	if !dst.State().NeedsIndexUnlock {
+		t.Fatal("engine should stay locked after wrong password")
+	}
+
+	// 5. Correct password unlocks MasterKey, decrypts remote index, persists to disk, and reads back cleanly.
+	if err := dst.UnlockEncryption(pass); err != nil {
+		t.Fatal(err)
+	}
+	dst.mu.Lock()
+	recoveredMK := append([]byte(nil), dst.cfg.MasterKey...)
+	dst.mu.Unlock()
+
+	plainSnap, _, err := crypto.ParseIndexEnvelope(remoteEnvelope, recoveredMK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recoveredSnap index.Snapshot
+	if err := json.Unmarshal(plainSnap, &recoveredSnap); err != nil {
+		t.Fatal(err)
+	}
+	dst.index.FromSnapshot(recoveredSnap)
+	if err := dst.index.SaveNow(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate app restart from disk on the recovered DataDir.
+	reloaded := index.NewStore(filepath.Join(cleanDir, "index.json"))
+	if !reloaded.Load() {
+		t.Fatal("expected recovered index.json to reload cleanly")
+	}
+	node := reloaded.Get("/Backups/archive.bin")
+	if node == nil || len(node.Parts) != 1 || node.Parts[0].Crypto == nil {
+		t.Fatalf("recovered encrypted node missing or invalid: %+v", node)
+	}
+
+	// 6. Verify chunked AEAD decryption across the 1 MiB chunk boundary using recovered key + metadata.
+	ptMeta := node.Parts[0].Crypto
+	salt, err := crypto.DecodePartSalt(ptMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := crypto.DerivePartAEAD(recoveredMK, salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := int64(crypto.PlainChunkSize-32), int64(crypto.PlainChunkSize+64)
+	encStart, encEnd, first, lastIdx, err := crypto.EncryptedRangeFor(ptMeta, start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slice := ciphertext.Bytes()[encStart : encEnd+1]
+	numChunks := crypto.NumChunksFor(ptMeta.PlainSize)
+	var recovered bytes.Buffer
+	for i := first; i <= lastIdx; i++ {
+		rel := int64(i-first) * crypto.EncChunkSize
+		fe := rel + crypto.EncChunkSize
+		if fe > int64(len(slice)) {
+			fe = int64(len(slice))
+		}
+		dec, err := crypto.DecryptChunk(aead, salt, i, i == numChunks-1, slice[rel:fe])
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs := int64(i) * crypto.PlainChunkSize
+		s := start - cs
+		if s < 0 {
+			s = 0
+		}
+		e := end - cs + 1
+		if e > int64(len(dec)) {
+			e = int64(len(dec))
+		}
+		if s < e {
+			recovered.Write(dec[s:e])
+		}
+	}
+	if !bytes.Equal(recovered.Bytes(), plainFile[start:end+1]) {
+		t.Fatal("recovered decrypted bytes do not match original plaintext across chunk boundary")
 	}
 }

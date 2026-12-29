@@ -594,6 +594,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 			})
 			if err != nil {
 				if errors.Is(err, storage.ErrNotFound) && ctx.Err() == nil {
+					// Re-check directly against Telegram (uncached) so a transient MTProto error never wipes a file.
+					exists, cerr := s.storage.MessagesExist(ctx, part.Chat, []int{part.MsgID})
+					if cerr != nil || len(exists) != 1 || exists[0] {
+						s.logFn(fmt.Sprintf("Skipping auto-remove for %s (message check inconclusive or still present: err=%v, exists=%v)", node.Path, cerr, exists))
+						return nil
+					}
 					keep := false
 					if s.hooks.BeforeDelete != nil {
 						keep = s.hooks.BeforeDelete(node.Path)
@@ -601,7 +607,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 					if removed, remErr := s.index.Remove(node.Path); remErr == nil && !keep && len(removed) > 1 {
 						go s.DeleteOrphans(removed, 0)
 					}
-					s.logFn("Removed missing file from index (deleted on Telegram): " + node.Path)
+					s.logFn("Removed missing file from index (confirmed deleted on Telegram): " + node.Path)
 				} else if ctx.Err() == nil {
 					s.logFn(fmt.Sprintf("Read failed for %s: %v", node.Path, err))
 				}
