@@ -12,6 +12,18 @@ Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~1
 
 > **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Not affiliated with Telegram, Xerife Tech, or dimzfrantic. See [NOTICE](NOTICE).
 
+## Screenshots
+
+| First-run setup & preflight (isolated empty `--data-dir`) | Drive dashboard — UI preview *(fictional demo data)* |
+| :---: | :---: |
+| ![First-run setup and preflight checklist](docs/login-preflight.png) | ![Drive dashboard UI preview with fictional demo data](docs/drive-demo.png) |
+
+| Chat import & folder-channel sync — UI preview *(fictional demo data)* |
+| :---: |
+| ![Sync tab UI preview with fictional demo data](docs/sync-demo.png) |
+
+*Note: `login-preflight.png` was captured from a clean isolated launch (no `.env`, no session). `drive-demo.png` and `sync-demo.png` are rendered from the real `internal/webui/static/` frontend using fictional demo state (no real account, chats, or credentials).*
+
 ---
 
 ## Quick Install & Auto-Update (One Command)

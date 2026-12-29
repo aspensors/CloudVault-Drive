@@ -12,6 +12,18 @@
 
 > **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Не аффилирован с Telegram, Xerife Tech или dimzfrantic. См. [NOTICE](NOTICE).
 
+## Скриншоты
+
+| Первый запуск и preflight (чистый `--data-dir`) | Панель диска — UI preview *(вымышленные демо-данные)* |
+| :---: | :---: |
+| ![Первый запуск и проверка готовности](docs/login-preflight.png) | ![Превью панели диска с вымышленными демо-данными](docs/drive-demo.png) |
+
+| Синхронизация и папки-каналы — UI preview *(вымышленные демо-данные)* |
+| :---: |
+| ![Превью вкладки синхронизации с вымышленными демо-данными](docs/sync-demo.png) |
+
+*Примечание: `login-preflight.png` снят с реального изолированного запуска на пустом `--data-dir` (без `.env` и сессии). `drive-demo.png` и `sync-demo.png` отрендерены из настоящих файлов `internal/webui/static/` с вымышленными демо-данными (без реального аккаунта, чатов или ключей).*
+
 ---
 
 ## Быстрая установка и автообновление (одной командой)
