@@ -15,6 +15,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"cloudvault/internal/appearance"
 	"cloudvault/internal/cache"
 	"cloudvault/internal/config"
 	"cloudvault/internal/crypto"
@@ -37,6 +38,10 @@ type Options struct {
 	WinFspMSI  string
 	Config     *config.Config
 	LogFile    string
+	CLITheme   string
+	CLILang    string
+	LookPath   string
+	AddonMode  *bool
 }
 
 // VaultState describes encryption status returned to the UI.
@@ -104,7 +109,9 @@ type State struct {
 	AutoMount          bool              `json:"autoMount"`
 	AutoStart          bool              `json:"autoStart"`
 	AutoStartSupported bool              `json:"autoStartSupported"`
-	Language           string            `json:"language"`
+	Language           string              `json:"language"`
+	Appearance         appearance.Resolved `json:"appearance"`
+	AddonMode          bool                `json:"addonMode"`
 	Vault          VaultState        `json:"vault"`
 	Stats          index.Stats       `json:"stats"`
 	Transfers      []webdav.Transfer `json:"transfers"`
@@ -160,13 +167,16 @@ type Engine struct {
 	basicUser   string
 	basicPass   string
 
-	index    *index.Store
-	previews *cache.PreviewCache
-	tg       *storage.TelegramClient
-	webdav   *webdav.Server
-	mounter  *mount.Mounter
-	folders  *folders.Manager
-	thumbs   *thumbs.Manager
+	index       *index.Store
+	previews    *cache.PreviewCache
+	tg          *storage.TelegramClient
+	webdav      *webdav.Server
+	mounter     *mount.Mounter
+	folders     *folders.Manager
+	thumbs      *thumbs.Manager
+	appearance  *appearance.Manager
+	addonMode   bool
+	onAppearCB  func(appearance.Resolved)
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
@@ -246,6 +256,32 @@ func New(opts Options) *Engine {
 	if cfg.Session != "" && src != "none" {
 		e.status = "reconnecting"
 	}
+
+	exePath, _ := os.Executable()
+	e.appearance = appearance.NewManager(appearance.Options{
+		ExePath:      exePath,
+		DataDir:      opts.DataDir,
+		LookPath:     opts.LookPath,
+		CLITheme:     opts.CLITheme,
+		CLILang:      opts.CLILang,
+		FallbackLang: cfg.Language,
+		AddonMode:    opts.AddonMode,
+		Prefs: appearance.Preferences{
+			ThemeSetting:    cfg.ThemeSetting,
+			MaterialSetting: cfg.MaterialSetting,
+			LanguageSetting: cfg.LanguageSetting,
+		},
+	})
+	e.addonMode = e.appearance.AddonMode()
+	e.appearance.SetOnChange(func(res appearance.Resolved) {
+		e.mu.Lock()
+		cb := e.onAppearCB
+		e.mu.Unlock()
+		if cb != nil {
+			cb(res)
+		}
+		e.emit()
+	})
 	return e
 }
 
@@ -306,14 +342,19 @@ func (e *Engine) emit() {
 
 // Start refreshes available drive letters and tries resuming a saved session.
 func (e *Engine) Start() {
+	if e.appearance != nil {
+		e.appearance.Start()
+	}
 	go e.RefreshLetters()
 	go func() {
 		_ = e.Resume()
 		e.RefreshLetters()
 	}()
-	go func() {
-		_, _ = e.CheckUpdate(false)
-	}()
+	if !e.addonMode {
+		go func() {
+			_, _ = e.CheckUpdate(false)
+		}()
+	}
 }
 
 // State builds a thread-safe UI snapshot with zero secrets exposed.
@@ -380,7 +421,11 @@ func (e *Engine) State() State {
 		cp := *e.syncProg
 		sp = &cp
 	}
-	upd := updater.Evaluate(AppVersion, e.cfg.UpdateRepo, e.cfg.UpdateTag, e.cfg.UpdateURL, e.cfg.UpdateIgnored)
+	upd := updater.ReleaseInfo{Available: false, Current: AppVersion}
+	if !e.addonMode {
+		upd = updater.Evaluate(AppVersion, e.cfg.UpdateRepo, e.cfg.UpdateTag, e.cfg.UpdateURL, e.cfg.UpdateIgnored)
+	}
+	ap := e.appearance.Resolve()
 	logTail := make([]string, len(e.logLines))
 	copy(logTail, e.logLines)
 	if len(logTail) > 100 {
@@ -427,8 +472,10 @@ func (e *Engine) State() State {
 		AutoMount:          *e.cfg.AutoMount,
 		AutoStart:          e.cfg.AutoStart,
 		AutoStartSupported: autostartSupported(),
-		Language:           e.cfg.Language,
-		Vault:            vaultSt,
+		Language:           ap.Language,
+		Appearance:         ap,
+		AddonMode:          e.addonMode,
+		Vault:              vaultSt,
 		Stats:            e.index.Stats(),
 		Transfers:        transfers,
 		Previews:         e.previews.Info(),
@@ -2097,13 +2144,23 @@ func (e *Engine) UpdateSettings(p SettingsPatch) (remountNeeded bool, err error)
 	}
 	if p.Language != nil && (*p.Language == "ru" || *p.Language == "en") {
 		e.cfg.Language = *p.Language
+		e.cfg.LanguageSetting = *p.Language
 	}
 	if p.UpdateRepo != nil {
 		e.cfg.UpdateRepo = strings.TrimSpace(*p.UpdateRepo)
 	}
 	e.saveConfigLocked()
 	mounted := e.mounter.Info()
+	apPrefs := appearance.Preferences{
+		ThemeSetting:    e.cfg.ThemeSetting,
+		MaterialSetting: e.cfg.MaterialSetting,
+		LanguageSetting: e.cfg.LanguageSetting,
+	}
 	e.mu.Unlock()
+
+	if p.Language != nil && e.appearance != nil {
+		e.appearance.SetPrefs(apPrefs)
+	}
 
 	if syncFolderNow {
 		go e.syncTelegramFolder(context.Background())
@@ -2153,7 +2210,66 @@ func (e *Engine) OpenDataDir() error {
 	return mount.OpenInExplorer(e.dataDir)
 }
 
+// Appearance returns the current resolved, CSS-safe appearance snapshot.
+func (e *Engine) Appearance() appearance.Resolved {
+	return e.appearance.Resolve()
+}
+
+// ListThemes returns built-in presets and validated local theme.toml folders.
+func (e *Engine) ListThemes() []appearance.ThemeInfo {
+	return e.appearance.ListThemes()
+}
+
+// SetOnAppearanceChange registers a callback fired when look.json or appearance prefs change.
+func (e *Engine) SetOnAppearanceChange(fn func(appearance.Resolved)) {
+	e.mu.Lock()
+	e.onAppearCB = fn
+	e.mu.Unlock()
+}
+
+// UpdateAppearance saves user theme/material/language overrides and applies them live.
+func (e *Engine) UpdateAppearance(prefs appearance.Preferences) appearance.Resolved {
+	e.mu.Lock()
+	cur := e.appearance.Prefs()
+	if prefs.ThemeSetting == "" {
+		prefs.ThemeSetting = cur.ThemeSetting
+	}
+	if prefs.MaterialSetting == "" {
+		prefs.MaterialSetting = cur.MaterialSetting
+	}
+	if prefs.LanguageSetting == "" {
+		prefs.LanguageSetting = cur.LanguageSetting
+	}
+	prefs.ThemeSetting = appearance.NormalizeThemeSetting(prefs.ThemeSetting)
+	prefs.MaterialSetting = appearance.NormalizeMaterialSetting(prefs.MaterialSetting)
+	prefs.LanguageSetting = appearance.NormalizeLanguageSetting(prefs.LanguageSetting)
+	e.cfg.ThemeSetting = prefs.ThemeSetting
+	e.cfg.MaterialSetting = prefs.MaterialSetting
+	e.cfg.LanguageSetting = prefs.LanguageSetting
+	if prefs.LanguageSetting == "en" || prefs.LanguageSetting == "ru" {
+		e.cfg.Language = prefs.LanguageSetting
+	}
+	e.saveConfigLocked()
+	e.mu.Unlock()
+	return e.appearance.SetPrefs(prefs)
+}
+
+// OpenThemesDir ensures <dataDir>/themes exists and opens it in the system file manager.
+func (e *Engine) OpenThemesDir() error {
+	dir := e.appearance.ThemesDir()
+	if dir == "" {
+		return fmt.Errorf("themes directory unavailable")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return mount.OpenInExplorer(dir)
+}
+
 func (e *Engine) CheckUpdate(force bool) (updater.ReleaseInfo, error) {
+	if e.addonMode {
+		return updater.ReleaseInfo{Available: false, Current: AppVersion}, nil
+	}
 	e.mu.Lock()
 	repo := e.cfg.UpdateRepo
 	checkedAt := e.cfg.UpdateCheckedAt
@@ -2248,6 +2364,9 @@ func (e *Engine) Logout() error {
 
 // Shutdown cleanly stops timers, thumbnails, mount, index backups, WebDAV, and Telegram client.
 func (e *Engine) Shutdown() {
+	if e.appearance != nil {
+		e.appearance.Stop()
+	}
 	e.stopTimers()
 	e.thumbs.Stop()
 	e.CancelQR()

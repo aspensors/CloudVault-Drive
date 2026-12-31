@@ -23,3 +23,8 @@ func acquireSingleInstance(dataDir string) (func(), bool) {
 		_ = f.Close()
 	}, true
 }
+
+func handleUninstall(_ string) int {
+	// User data and settings are intentionally preserved.
+	return 0
+}

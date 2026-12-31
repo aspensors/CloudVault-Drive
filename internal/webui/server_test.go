@@ -119,4 +119,80 @@ func TestWebUISecurityAndEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 on cross-origin request, got %d", resp.StatusCode)
 	}
+
+	// 8. Appearance & themes endpoints.
+	resp, err = client.Get(base + "/api/themes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	themesBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(themesBody), `"default-dark"`) || !strings.Contains(string(themesBody), `"deep-tide"`) {
+		t.Fatalf("unexpected /api/themes response: status=%d body=%s", resp.StatusCode, themesBody)
+	}
+	resp, err = client.Post(base+"/api/appearance", "application/json", strings.NewReader(`{"themeSetting":"default-light","materialSetting":"solid","languageSetting":"en"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(apBody), `"theme":"light"`) || !strings.Contains(string(apBody), `"language":"en"`) {
+		t.Fatalf("unexpected POST /api/appearance response: status=%d body=%s", resp.StatusCode, apBody)
+	}
+	resp, err = client.Get(base + "/api/appearance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apGet, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(apGet), `"activeThemeId":"default-light"`) {
+		t.Fatalf("unexpected GET /api/appearance response: status=%d body=%s", resp.StatusCode, apGet)
+	}
+}
+
+func TestWebUIAddonModeHidesUpdates(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{UpdateTag: "v9.9.9", UpdateURL: "https://github.com/aspensors/CloudVault-Drive/releases/tag/v9.9.9"}
+	cfg.Defaults()
+	addon := true
+	eng := engine.New(engine.Options{DataDir: dir, Config: cfg, AddonMode: &addon})
+	srv := New(eng)
+	launchURL, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	base := strings.Split(launchURL, "/?token=")[0]
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	if resp, err := client.Get(launchURL); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = resp.Body.Close()
+	}
+
+	resp, err := client.Get(base + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st engine.State
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if !st.AddonMode || st.Update.Available {
+		t.Fatalf("expected addonMode=true and update hidden, got addonMode=%v update=%+v", st.AddonMode, st.Update)
+	}
+
+	resp, err = client.Post(base+"/api/update/check", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(updBody), `"available":false`) {
+		t.Fatalf("expected /api/update/check suppressed in addon mode, got status=%d body=%s", resp.StatusCode, updBody)
+	}
 }

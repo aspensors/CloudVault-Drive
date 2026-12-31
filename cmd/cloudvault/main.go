@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -14,10 +13,7 @@ import (
 )
 
 func main() {
-	hidden := flag.Bool("hidden", false, "start minimized in system tray without opening UI window")
-	dataDirFlag := flag.String("data-dir", "", "override data directory")
-	noTray := flag.Bool("no-tray", false, "run without system tray icon (headless/CLI mode)")
-	flag.Parse()
+	opts := parseArgs(os.Args[1:])
 
 	// Load optional local .env overrides (never hardcoded in source).
 	if exe, err := os.Executable(); err == nil {
@@ -27,10 +23,16 @@ func main() {
 	}
 	config.LoadDotEnv(".env")
 
-	dataDir := *dataDirFlag
+	dataDir := opts.DataDir
 	if dataDir == "" {
 		dataDir = config.DefaultDataDir()
 	}
+
+	// Handle --uninstall before acquireSingleInstance and before opening any window.
+	if opts.Uninstall {
+		os.Exit(handleUninstall(dataDir))
+	}
+
 	releaseLock, ok := acquireSingleInstance(dataDir)
 	if !ok {
 		fmt.Fprintln(os.Stderr, "CloudVault Drive is already running.")
@@ -51,6 +53,8 @@ func main() {
 		WinFspMSI:  winfspMSI,
 		Config:     cfg,
 		LogFile:    filepath.Join(dataDir, "cloudvault.log"),
+		CLITheme:   opts.Theme,
+		CLILang:    opts.Lang,
 	})
 	for _, w := range warnings {
 		eng.Log("Config warning: " + w)
@@ -73,8 +77,8 @@ func main() {
 		ui.Close()
 	}
 
-	if *noTray {
-		if !*hidden {
+	if opts.NoTray {
+		if !opts.Hidden {
 			go webui.OpenAppWindow(launchURL)
 		}
 		fmt.Printf("CloudVault Drive running. Open: %s\n", launchURL)
@@ -83,7 +87,7 @@ func main() {
 		return
 	}
 
-	runWithTray(eng, ui, dataDir, *hidden, sigCh, shutdown)
+	runWithTray(eng, ui, dataDir, opts.Hidden, sigCh, shutdown)
 }
 
 func locateVendorAssets() (rclonePath, winfspMSI string) {

@@ -8,21 +8,25 @@
 
 Лёгкий кроссплатформенный (Windows / macOS / Linux) клиент на **Go** (`gotd/td` + `rclone` + WinFsp/FUSE), превращающий аккаунт Telegram в виртуальный диск без лимита на размер файла и с полным шифрованием данных и индекса.
 
-Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.0.7**).
+Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем, боковой раскладкой и темами в стиле `rustyfiles` (`look.json` v1 / `theme.toml`) и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.1.0**).
 
-> **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Не аффилирован с Telegram, Xerife Tech или dimzfrantic. См. [NOTICE](NOTICE).
+> **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Контракт оформления (`look.json` v1 / `theme.toml`) и токены боковой панели ориентированы на публичную документацию [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT). Не аффилирован с Telegram, Xerife Tech, dimzfrantic или gelenmedya. См. [NOTICE](NOTICE).
 
 ## Скриншоты
 
-| Первый запуск и preflight (чистый `--data-dir`) | Панель диска — UI preview *(вымышленные демо-данные)* |
+| Панель диска (Default Dark) — UI preview *(вымышленные демо-данные)* | Панель диска (Default Light через `look.json`) — UI preview *(вымышленные демо-данные)* |
 | :---: | :---: |
-| ![Первый запуск и проверка готовности](docs/login-preflight.png) | ![Превью панели диска с вымышленными демо-данными](docs/drive-demo.png) |
+| ![Превью панели диска в тёмной теме](docs/drive-demo.png) | ![Превью панели диска в светлой теме](docs/drive-light-demo.png) |
+
+| Первый запуск и preflight *(чистый `--data-dir`)* | Настройки и оформление — UI preview *(вымышленные демо-данные)* |
+| :---: | :---: |
+| ![Первый запуск и проверка готовности](docs/login-preflight.png) | ![Превью настроек и выбора темы](docs/settings-demo.png) |
 
 | Синхронизация и папки-каналы — UI preview *(вымышленные демо-данные)* |
 | :---: |
 | ![Превью вкладки синхронизации с вымышленными демо-данными](docs/sync-demo.png) |
 
-*Примечание: `login-preflight.png` снят с реального изолированного запуска на пустом `--data-dir` (без `.env` и сессии). `drive-demo.png` и `sync-demo.png` отрендерены из настоящих файлов `internal/webui/static/` с вымышленными демо-данными (без реального аккаунта, чатов или ключей).*
+*Примечание: `login-preflight.png` снят с реального состояния изолированного запуска на пустом `--data-dir` (без `.env` и сессии). `drive-demo.png`, `drive-light-demo.png`, `settings-demo.png` и `sync-demo.png` отрендерены из настоящих файлов `internal/webui/static/` с вымышленными демо-данными (без реального аккаунта, чатов или ключей).*
 
 ---
 
@@ -97,7 +101,7 @@ bash install.sh --dir "$HOME/Apps/cloudvault"
 
 ### Шаг 1. Скачайте CloudVault Drive
 Перейдите в [Releases → latest](https://github.com/aspensors/CloudVault-Drive/releases/latest) и скачайте файл для вашей системы (при наличии сверьте SHA-256 с `checksums.txt`):
-- **Windows (64-bit):** `CloudVault.exe`
+- **Windows (64-bit):** `CloudVault.exe` *(либо `cloudvault-drive-<version>-x64.zip` с `cloudvault-drive.exe` прямо в корне архива для хостов add-on + `icon.png` 256×256)*
 - **Linux (x86_64):** `cloudvault-linux-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
 - **Linux (ARM64):** `cloudvault-linux-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
 - **macOS (Apple Silicon):** `cloudvault-darwin-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
@@ -229,11 +233,21 @@ $env:GOOS="darwin"; $env:GOARCH="amd64"; go build -ldflags "-s -w -X cloudvault/
 
 Релизные бинарники и `checksums.txt` собираются автоматически через [GitHub Actions](.github/workflows/release.yml) при пуше тега `v*`.
 
-## Флаги запуска
+## Флаги запуска и совместимость с `rustyfiles`
 
+Неизвестные флаги CLI безопасно игнорируются (контракт add-on):
 - `--hidden` — старт свёрнутым в системный трей
 - `--no-tray` — запуск без иконки в трее (для Linux/серверов)
 - `--data-dir <path>` — переопределить каталог данных
+- `--theme <system|light|dark|black>` — резервная тема, если нет `look.json`
+- `--lang <en|ru>` — резервный язык, если нет `look.json`
+- `--uninstall` — корректно останавливает запущенный экземпляр (`WM_APP+4`, ждёт размонтирования), удаляет запись автозапуска `HKCU\...\Run\CloudVaultDrive`, сохраняет пользовательские данные и идемпотентно возвращает код `0`
+
+### Оформление (`look.json` и `theme.toml`)
+- **Живой `look.json` v1:** путь берётся из `RUSTYFILES_LOOK` (fallback: `<exeDir>/../../look.json`), проверка раз в секунду с переоткрытием после атомарного rename; при ошибке парсинга сохраняется последний валидный снимок. Обновления улетают в UI по SSE и в Windows DWM (`Mica` / `Mica Alt` / `Acrylic` / `Solid`; для `glass` честно используется `Acrylic` с таблицей прозрачности `surface` из `look.md`, на Windows 10/Linux/macOS — `Solid`).
+- **Локальные темы:** кладите `theme.toml` (подмножество: `font`, `text_percent`, `[dark]`, `[light]`, `[appearance].backdrop`; лимит 256 КиБ, path traversal и symlinks отклоняются) в `<dataDir>/themes/<name>/theme.toml`. Встроены 5 пресетов: `Default Dark`, `Default Light`, `Black`, `Charcoal`, `Deep Tide`.
+- **Режим add-on:** если задан `RUSTYFILES_LOOK` или бинарник находится в `addons/` / `rustyfiles-addons/`, встроенная проверка обновлений и баннер релиза отключаются.
+- **Без сетевых загрузок тем:** темы берутся только из встроенных пресетов и локальных файлов.
 
 ### Фоновый сервис Linux (`systemd --user`)
 
@@ -265,7 +279,7 @@ journalctl --user -u cloudvault.service -f
 
 ## Удаление
 
-1. Закройте **CloudVault Drive** через меню трея (**Выход**) — диск отключится автоматически.
+1. Выполните `CloudVault.exe --uninstall` *(аккуратно останавливает запущенный экземпляр и размонтирует диск, снимает автозапуск `HKCU\...\Run\CloudVaultDrive`, не трогая данные пользователя)* — либо закройте **CloudVault Drive** через меню трея (**Выход**).
 2. Удалите папку с программой (`%LOCALAPPDATA%\CloudVaultDrive\app\` или вашу папку).
 3. Чтобы стереть локальные настройки, сессию и кэш, удалите `%APPDATA%\CloudVaultDrive\` (Windows) или `~/.config/CloudVaultDrive/` (Linux). Файлы в Telegram останутся нетронутыми; при необходимости завершите сессию в `Telegram → Настройки → Устройства`.
 

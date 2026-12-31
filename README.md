@@ -8,21 +8,25 @@
 
 A lightweight cross-platform (Windows / macOS / Linux) **Go** client (`gotd/td` + `rclone` + WinFsp/FUSE) that mounts your Telegram account as a virtual drive with no file-size limit and full authenticated encryption for both file contents and the filename index.
 
-Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.0.7**).
+Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, `rustyfiles`-compatible sidebar theming (`look.json` v1 / `theme.toml`), and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.1.0**).
 
-> **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Not affiliated with Telegram, Xerife Tech, or dimzfrantic. See [NOTICE](NOTICE).
+> **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Appearance contract (`look.json` v1 / `theme.toml`) and sidebar styling tokens follow [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT). Not affiliated with Telegram, Xerife Tech, dimzfrantic, or gelenmedya. See [NOTICE](NOTICE).
 
 ## Screenshots
 
-| First-run setup & preflight (isolated empty `--data-dir`) | Drive dashboard — UI preview *(fictional demo data)* |
+| Drive dashboard (Default Dark) — UI preview *(fictional demo data)* | Drive dashboard (Default Light via `look.json`) — UI preview *(fictional demo data)* |
 | :---: | :---: |
-| ![First-run setup and preflight checklist](docs/login-preflight.png) | ![Drive dashboard UI preview with fictional demo data](docs/drive-demo.png) |
+| ![Drive dashboard dark sidebar UI preview](docs/drive-demo.png) | ![Drive dashboard light sidebar UI preview](docs/drive-light-demo.png) |
+
+| First-run setup & preflight *(isolated empty `--data-dir`)* | Appearance & settings — UI preview *(fictional demo data)* |
+| :---: | :---: |
+| ![First-run setup and preflight checklist](docs/login-preflight.png) | ![Settings and Appearance UI preview](docs/settings-demo.png) |
 
 | Chat import & folder-channel sync — UI preview *(fictional demo data)* |
 | :---: |
 | ![Sync tab UI preview with fictional demo data](docs/sync-demo.png) |
 
-*Note: `login-preflight.png` was captured from a clean isolated launch (no `.env`, no session). `drive-demo.png` and `sync-demo.png` are rendered from the real `internal/webui/static/` frontend using fictional demo state (no real account, chats, or credentials).*
+*Note: `login-preflight.png` uses the real state from a clean isolated launch (no `.env`, no session). `drive-demo.png`, `drive-light-demo.png`, `settings-demo.png`, and `sync-demo.png` are rendered from the real `internal/webui/static/` frontend using fictional demo state (no real account, chats, or credentials).*
 
 ---
 
@@ -97,7 +101,7 @@ Default install path: `~/.local/share/cloudvault-drive/` (`cloudvault` and `deps
 
 ### Step 1. Download CloudVault Drive
 Open [Releases → latest](https://github.com/aspensors/CloudVault-Drive/releases/latest) and download the binary for your OS (and verify against `checksums.txt` when present):
-- **Windows (64-bit):** `CloudVault.exe`
+- **Windows (64-bit):** `CloudVault.exe` *(or `cloudvault-drive-<version>-x64.zip`, containing `cloudvault-drive.exe` at ZIP root for add-on hosts, plus `icon.png` 256×256)*
 - **Linux (x86_64):** `cloudvault-linux-amd64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
 - **Linux (ARM64):** `cloudvault-linux-arm64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
 - **macOS (Apple Silicon):** `cloudvault-darwin-arm64` *(rename to `cloudvault` and run `chmod +x cloudvault`)*
@@ -229,11 +233,21 @@ $env:GOOS="darwin"; $env:GOARCH="amd64"; go build -ldflags "-s -w -X cloudvault/
 
 Release binaries and `checksums.txt` are built automatically by [GitHub Actions](.github/workflows/release.yml) whenever a `v*` tag is pushed.
 
-## Launch Flags
+## Launch Flags & `rustyfiles` Compatibility
 
+Unknown CLI flags are silently ignored for host add-on compatibility:
 - `--hidden` — start minimized to the system tray
 - `--no-tray` — run without a tray icon (useful on headless Linux)
 - `--data-dir <path>` — override the data directory
+- `--theme <system|light|dark|black>` — initial theme fallback when `look.json` is absent
+- `--lang <en|ru>` — initial language fallback when `look.json` is absent
+- `--uninstall` — cleanly stops a running instance (via `WM_APP+4`, waits for unmount/exit), removes the Windows autostart registry entry, preserves user data, and returns exit `0` idempotently
+
+### Appearance (`look.json` & `theme.toml`)
+- **Live `look.json` v1 sync:** reads `RUSTYFILES_LOOK` (fallback: `<exeDir>/../../look.json`), polls every second reopening on atomic rename, keeps the last valid snapshot on parse errors, and pushes live updates over SSE and Windows DWM (`Mica` / `Mica Alt` / `Acrylic` / `Solid`; `glass` falls back honestly to `Acrylic` with the `look.md` surface wash table, and Windows 10/Linux/macOS fall back to `Solid`).
+- **Local themes:** place `theme.toml` files (subset: top-level `font`, `text_percent`, `[dark]`, `[light]`, `[appearance].backdrop`; 256 KiB cap, traversal/symlinks rejected) under `<dataDir>/themes/<name>/theme.toml`. Five built-in presets are included (`Default Dark`, `Default Light`, `Black`, `Charcoal`, `Deep Tide`).
+- **Add-on mode:** when `RUSTYFILES_LOOK` is set or the executable lives under `addons/` or `rustyfiles-addons/`, built-in update checks and the update banner are disabled automatically.
+- **No external theme downloads:** all themes are built-in or local; CloudVault Drive never fetches themes from the internet.
 
 ### Linux Background Service (`systemd --user`)
 
@@ -265,7 +279,7 @@ journalctl --user -u cloudvault.service -f
 
 ## Uninstall
 
-1. Close **CloudVault Drive** from the tray menu (**Exit**) — the drive unmounts cleanly.
+1. Run `CloudVault.exe --uninstall` *(stops the running instance cleanly so the drive unmounts, removes the Windows `HKCU\...\Run\CloudVaultDrive` autostart entry, and leaves user data untouched)* — or close **CloudVault Drive** from the tray menu (**Quit**).
 2. Delete the app folder (`%LOCALAPPDATA%\CloudVaultDrive\app\` or your custom path).
 3. To wipe local settings, session, and cache, remove `%APPDATA%\CloudVaultDrive\` (Windows) or `~/.config/CloudVaultDrive/` (Linux). Your files in Telegram remain untouched; revoke the session in `Telegram → Settings → Devices` if desired.
 

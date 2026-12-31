@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"cloudvault/internal/appearance"
 	"cloudvault/internal/config"
 	"cloudvault/internal/crypto"
 	"cloudvault/internal/engine"
@@ -99,6 +100,41 @@ func (s *Server) Start() (string, error) {
 	}))
 	mux.HandleFunc("/api/letters", s.requireAPI(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.engine.RefreshLetters())
+	}))
+	mux.HandleFunc("/api/appearance", s.requireAPI(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, s.engine.Appearance())
+		case http.MethodPost:
+			if !s.checkOrigin(r) {
+				http.Error(w, "unauthorized", http.StatusForbidden)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			var prefs appearance.Preferences
+			if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
+				writeErr(w, err)
+				return
+			}
+			res := s.engine.UpdateAppearance(prefs)
+			writeOK(w, res)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}))
+	mux.HandleFunc("/api/themes", s.requireAPI(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.engine.ListThemes())
+	}))
+	mux.HandleFunc("/api/themes/open", s.requirePOST(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.engine.OpenThemesDir(); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeOK(w, true)
 	}))
 
 	// Action POST endpoints
@@ -554,13 +590,24 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.engine.Subscribe()
 	defer unsub()
 
+	lastAppear := ""
 	sendState := func() bool {
-		b, err := json.Marshal(s.engine.State())
+		st := s.engine.State()
+		b, err := json.Marshal(st)
 		if err != nil {
 			return false
 		}
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
 			return false
+		}
+		if ab, aerr := json.Marshal(st.Appearance); aerr == nil {
+			as := string(ab)
+			if as != lastAppear {
+				lastAppear = as
+				if _, err := fmt.Fprintf(w, "event: appearance\ndata: %s\n\n", ab); err != nil {
+					return false
+				}
+			}
 		}
 		flusher.Flush()
 		return true

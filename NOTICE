@@ -5,4 +5,9 @@ CloudVault Drive is an independent clean-room Go rewrite inspired by
 Tele2Drive (https://github.com/dimzfrantic/Tele2Drive) and Xerife TeleDisco
 (https://github.com/XerifeTech-code/xerife-teledisco).
 
-Not affiliated with Telegram, dimzfrantic, or Xerife Tech.
+Theme compatibility (`look.json` v1, `theme.toml` subset) and sidebar visual
+design tokens (`--rf-*`, built-in Default Dark / Default Light / Black /
+Charcoal / Deep Tide palette inspiration) follow the public documentation of
+rustyfiles (https://github.com/gelenmedya/rustyfiles, MIT License).
+
+Not affiliated with Telegram, dimzfrantic, Xerife Tech, or gelenmedya.

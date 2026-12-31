@@ -15,6 +15,7 @@ import (
 
 	"github.com/jchv/go-webview2"
 
+	"cloudvault/internal/appearance"
 	"cloudvault/internal/engine"
 	"cloudvault/internal/webui"
 )
@@ -51,6 +52,11 @@ const (
 
 	dwmUseImmersiveDarkMode   = 20
 	dwmUseImmersiveDarkMode19 = 19
+	dwmSystemBackdropType     = 38
+	dwmBackdropNone           = 1 // Solid
+	dwmBackdropMica           = 2 // Mica
+	dwmBackdropAcrylic        = 3 // Acrylic (also honest fallback for glass)
+	dwmBackdropMicaAlt        = 4 // Mica Alt
 
 	cmdOpenUI    = 1001
 	cmdOpenDrive = 1002
@@ -130,15 +136,15 @@ type notifyIconDataW struct {
 }
 
 var (
-	trayEngine   *engine.Engine
-	trayUI       *webui.Server
-	trayHwnd     uintptr
-	mainHwnd     uintptr
-	origWndProc  uintptr
-	appQuitting  atomic.Bool
-	activeWV     webview2.WebView
-	trayNID      notifyIconDataW
-	lastTrayTip  string
+	trayEngine  *engine.Engine
+	trayUI      *webui.Server
+	trayHwnd    atomic.Uintptr
+	mainHwnd    uintptr
+	origWndProc uintptr
+	appQuitting atomic.Bool
+	activeWV    atomic.Pointer[webview2.WebView]
+	trayNID     notifyIconDataW
+	lastTrayTip string
 )
 
 func formatTrayTooltip(st engine.State) string {
@@ -198,7 +204,7 @@ func formatTrayTooltip(st engine.State) string {
 }
 
 func updateTrayTooltip() {
-	if trayHwnd == 0 || trayEngine == nil {
+	if trayHwnd.Load() == 0 || trayEngine == nil {
 		return
 	}
 	next := formatTrayTooltip(trayEngine.State())
@@ -236,17 +242,40 @@ func loadAppIcons(dataDir string) (small, big uintptr) {
 	return small, big
 }
 
-func enableDarkTitleBar(hwnd uintptr) {
+func applyWindowAppearance(hwnd uintptr, res appearance.Resolved) {
+	if hwnd == 0 {
+		return
+	}
 	var dark int32 = 1
+	if res.Theme == "light" {
+		dark = 0
+	}
 	hr, _, _ := procDwmSetWindowAttrib.Call(hwnd, dwmUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 	if hr != 0 {
 		procDwmSetWindowAttrib.Call(hwnd, dwmUseImmersiveDarkMode19, uintptr(unsafe.Pointer(&dark)), 4)
 	}
+	var backdrop int32 = dwmBackdropNone
+	switch res.EffectiveBackdrop {
+	case "mica":
+		backdrop = dwmBackdropMica
+	case "mica_alt":
+		backdrop = dwmBackdropMicaAlt
+	case "acrylic":
+		backdrop = dwmBackdropAcrylic
+	default:
+		backdrop = dwmBackdropNone
+	}
+	// On Windows 10 attribute 38 returns E_INVALIDARG — falls back cleanly to solid.
+	hr, _, _ = procDwmSetWindowAttrib.Call(hwnd, dwmSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+	if hr != 0 && backdrop != dwmBackdropNone {
+		solid := int32(dwmBackdropNone)
+		procDwmSetWindowAttrib.Call(hwnd, dwmSystemBackdropType, uintptr(unsafe.Pointer(&solid)), 4)
+	}
 }
 
 func showMainWindow() {
-	if activeWV != nil {
-		activeWV.Dispatch(func() {
+	if wvp := activeWV.Load(); wvp != nil {
+		(*wvp).Dispatch(func() {
 			if mainHwnd == 0 {
 				return
 			}
@@ -264,11 +293,14 @@ func showMainWindow() {
 
 func requestQuit() {
 	appQuitting.Store(true)
-	if trayHwnd != 0 {
-		procPostMessageW.Call(trayHwnd, wmClose, 0, 0)
+	if hwnd := trayHwnd.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}
-	if activeWV != nil {
-		activeWV.Terminate()
+	if wvp := activeWV.Load(); wvp != nil {
+		wv := *wvp
+		wv.Dispatch(func() {
+			wv.Terminate()
+		})
 	}
 }
 
@@ -323,10 +355,17 @@ func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bo
 		return
 	}
 
-	activeWV = w
+	activeWV.Store(&w)
 	mainHwnd = uintptr(w.Window())
-	w.SetSize(820, 560, webview2.HintMin)
-	enableDarkTitleBar(mainHwnd)
+	w.SetSize(880, 580, webview2.HintMin)
+	applyWindowAppearance(mainHwnd, eng.Appearance())
+	eng.SetOnAppearanceChange(func(res appearance.Resolved) {
+		if wvp := activeWV.Load(); wvp != nil {
+			(*wvp).Dispatch(func() {
+				applyWindowAppearance(mainHwnd, res)
+			})
+		}
+	})
 	procSendMessageW.Call(mainHwnd, wmSetIcon, iconSmall, smallIcon)
 	procSendMessageW.Call(mainHwnd, wmSetIcon, iconBig, bigIcon)
 
@@ -337,13 +376,16 @@ func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bo
 	if hidden {
 		procShowWindow.Call(mainHwnd, swHide)
 	}
-	w.Navigate(ui.LaunchURL())
-	w.Run()
+	if !appQuitting.Load() {
+		w.Navigate(ui.LaunchURL())
+		w.Run()
+	}
 
 	appQuitting.Store(true)
-	if trayHwnd != 0 {
-		procPostMessageW.Call(trayHwnd, wmClose, 0, 0)
+	if hwnd := trayHwnd.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}
+	activeWV.Store(nil)
 	w.Destroy()
 	shutdown()
 }
@@ -371,7 +413,7 @@ func runTrayLoop(hIcon uintptr, dataDir string) {
 	if hwnd == 0 {
 		return
 	}
-	trayHwnd = hwnd
+	trayHwnd.Store(hwnd)
 
 	trayNID = notifyIconDataW{}
 	trayNID.cbSize = uint32(unsafe.Sizeof(trayNID))
@@ -426,6 +468,9 @@ func trayWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmShowUI:
 		showMainWindow()
+		return 0
+	case wmShutdown:
+		requestQuit()
 		return 0
 	case wmUpdateTip:
 		updateTrayTooltip()

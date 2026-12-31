@@ -2,6 +2,17 @@
 
 All notable changes to **CloudVault Drive** are documented in this file.
 
+## [v1.1.0](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.1.0) — 2026-12-31
+
+### Added
+- **Theme & appearance engine (`internal/appearance`):** pure-stdlib support for the `rustyfiles` `look.json` v1 contract (`RUSTYFILES_LOOK` or `<exeDir>/../../look.json`) with live atomic-rename reload (1 s polling, keeps last valid snapshot on errors), `theme.toml` local theme scanning (`<dataDir>/themes/<name>/theme.toml`, 256 KiB limit, traversal/symlink rejection), 5 built-in presets (`Default Dark`, `Default Light`, `Black`, `Charcoal`, `Deep Tide`), and strict Go-side CSS color/font validation. No external network fetches.
+- **`rustyfiles`-style sidebar UI redesign:** replaced the top navigation bar with a fixed left sidebar (`Drive` / `Sync` / `Settings` / `Logs`, connection status, user badge, `RU / EN` toggle), flat bordered cards, `:focus-visible` keyboard rings, and full `--rf-*` CSS variable theming (`text_percent` scaling, hover/pressed/selection/accent/danger).
+- **Appearance settings & live SSE sync:** added an Appearance card in Settings (theme preset/local theme selector, window material selector, accent preview, "Open themes folder" button), `GET/POST /api/appearance`, `GET /api/themes`, `POST /api/themes/open`, and SSE `event: appearance` updates.
+- **Windows DWM window materials:** applies `DWMWA_USE_IMMERSIVE_DARK_MODE` and `DWMWA_SYSTEMBACKDROP_TYPE` (`None`, `Mica`, `Acrylic`, `MicaAlt`) live without restart, with honest `Acrylic` + `glass_washes` opacity fallback for `material: "glass"` and clean `Solid` fallback on Windows 10, Linux, and macOS.
+- **`rustyfiles` add-on contract:** tolerant CLI argument parser supporting `--hidden`, `--no-tray`, `--data-dir`, `--theme`, `--lang`, and `--uninstall` while ignoring unknown flags; idempotent `--uninstall` stops the running instance via `WM_APP+4`, waits for clean unmount, and removes the Windows autostart registry entry without touching user data. Add-on mode (`RUSTYFILES_LOOK` or `addons/`/`rustyfiles-addons/` path) suppresses `updater.go` checks and hides the update banner.
+- **Release packaging for add-on hosts:** `release.yml` now also attaches and attests `cloudvault-drive-<version>-x64.zip` (`cloudvault-drive.exe` at ZIP root) and `icon.png` (256×256 PNG, extracted from `app.ico`).
+- **Tests & visual docs:** added unit tests for `internal/appearance`, tolerant CLI parsing, `/api/appearance` & `/api/themes`, and add-on update suppression; refreshed `docs/` screenshots with dark and light sidebar views.
+
 ## [v1.0.7](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.0.7) — 2026-12-29
 
 ### Added

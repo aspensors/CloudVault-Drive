@@ -45,7 +45,11 @@ jobs:
           GOOS=linux   GOARCH=arm64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-linux-arm64 ./cmd/cloudvault
           GOOS=darwin  GOARCH=arm64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-darwin-arm64 ./cmd/cloudvault
           GOOS=darwin  GOARCH=amd64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o dist/cloudvault-darwin-amd64 ./cmd/cloudvault
-          (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-linux-arm64 cloudvault-darwin-arm64 cloudvault-darwin-amd64 > checksums.txt)
+          cp cmd/cloudvault/icon.png dist/icon.png
+          ZIP_NAME="cloudvault-drive-${VERSION}-x64.zip"
+          ZIP_NAME="$ZIP_NAME" python3 -c "import os, zipfile; zpath = os.path.join('dist', os.environ['ZIP_NAME']); zf = zipfile.ZipFile(zpath, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9); zf.write('dist/CloudVault.exe', arcname='cloudvault-drive.exe'); zf.close(); names = zipfile.ZipFile(zpath).namelist(); assert names == ['cloudvault-drive.exe'], names; print('ZIP verified:', zpath, names)" \
+            || { echo "ZIP packaging failed" >&2; exit 1; }
+          (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-linux-arm64 cloudvault-darwin-arm64 cloudvault-darwin-amd64 "$ZIP_NAME" icon.png > checksums.txt)
           cat dist/checksums.txt
 
       - name: Attest build provenance
@@ -57,16 +61,22 @@ jobs:
             dist/cloudvault-linux-arm64
             dist/cloudvault-darwin-arm64
             dist/cloudvault-darwin-amd64
+            dist/cloudvault-drive-*-x64.zip
+            dist/icon.png
             dist/checksums.txt
 
       - name: Publish GitHub Release
         run: |
+          VERSION="${RELEASE_TAG#v}"
+          ZIP_NAME="cloudvault-drive-${VERSION}-x64.zip"
           ASSETS=(
             dist/CloudVault.exe
             dist/cloudvault-linux-amd64
             dist/cloudvault-linux-arm64
             dist/cloudvault-darwin-arm64
             dist/cloudvault-darwin-amd64
+            "dist/${ZIP_NAME}"
+            dist/icon.png
             dist/checksums.txt
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

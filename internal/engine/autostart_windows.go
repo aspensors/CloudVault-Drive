@@ -9,6 +9,9 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+// SetAutostart adds or removes CloudVaultDrive's HKCU Run entry.
+func SetAutostart(enabled bool) error { return setAutostart(enabled) }
+
 func autostartSupported() bool { return true }
 
 func setAutostart(enabled bool) error {

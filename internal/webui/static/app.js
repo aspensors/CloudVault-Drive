@@ -7,7 +7,9 @@
       update_open: 'Открыть релиз', update_skip: 'Пропустить', update_copy: 'Скопировать команду обновления',
       update_copied: 'Команда обновления скопирована — вставьте её в терминал',
       update_copy_fail: 'Не удалось скопировать команду',
+      addon_updates_note: 'Обновления управляются rustyfiles.',
       queued: 'в очереди',
+      status_mounted: 'Смонтирован', status_connected: 'Подключён', status_connecting: 'Подключение...', status_offline: 'Не выполнен вход',
       login_title: 'Подключение к Telegram',
       login_sub: 'Лёгкий клиент на Go (gotd/td + rclone). Ключи и сессия хранятся зашифрованно локально.',
       key_heading: 'Ключ приложения Telegram (api_id / api_hash)',
@@ -33,6 +35,13 @@
       load_dialogs: 'Загрузить список чатов', save_sync: 'Сохранить расписание и чаты',
       folders_title: 'Папки = Приватные каналы',
       folders_desc: 'Каждая папка верхнего уровня (кроме /Telegram) связана с приватным каналом. При удалении папки канал сохраняется.',
+      appear_title: 'Оформление',
+      appear_desc: 'Совместимо с look.json (rustyfiles) и локальными папками тем theme.toml.',
+      appear_theme: 'Тема', appear_material: 'Материал окна', appear_lang: 'Язык',
+      appear_open_dir: 'Открыть папку тем',
+      theme_auto: 'Авто (следовать rustyfiles)', theme_system: 'Системная', theme_light: 'Светлая',
+      theme_dark: 'Тёмная', theme_black: 'Чёрная (AMOLED)',
+      mat_auto: 'Авто', mat_solid: 'Сплошной (Solid)', lang_auto: 'Авто',
       vault_title: 'Шифрование (Chunked AES-256-GCM + индекс)',
       vault_desc: 'Шифруются файлы блоками по 1 МБ с проверкой целостности GCM и весь индекс имён файлов в канале.',
       vault_enable: 'Включить шифрование', vault_disable: 'Выключить для новых загрузок', vault_change: 'Сменить пароль',
@@ -59,7 +68,9 @@
       update_open: 'Open release', update_skip: 'Skip', update_copy: 'Copy update command',
       update_copied: 'Update command copied — paste it into your terminal',
       update_copy_fail: 'Could not copy command',
+      addon_updates_note: 'Updates are managed by rustyfiles.',
       queued: 'queued',
+      status_mounted: 'Mounted', status_connected: 'Connected', status_connecting: 'Connecting...', status_offline: 'Not signed in',
       login_title: 'Connect to Telegram',
       login_sub: 'Lightweight Go client (gotd/td + rclone). Keys and session are encrypted locally.',
       key_heading: 'Telegram App Key (api_id / api_hash)',
@@ -85,6 +96,13 @@
       load_dialogs: 'Load conversations', save_sync: 'Save schedule & chats',
       folders_title: 'Folders = Private Channels',
       folders_desc: 'Each top-level folder (except /Telegram) maps to a private channel. Deleting a folder preserves the channel.',
+      appear_title: 'Appearance',
+      appear_desc: 'Compatible with rustyfiles look.json and local theme.toml folders.',
+      appear_theme: 'Theme', appear_material: 'Window material', appear_lang: 'Language',
+      appear_open_dir: 'Open themes folder',
+      theme_auto: 'Auto (follow rustyfiles)', theme_system: 'System', theme_light: 'Light',
+      theme_dark: 'Dark', theme_black: 'Black (AMOLED)',
+      mat_auto: 'Auto', mat_solid: 'Solid', lang_auto: 'Auto',
       vault_title: 'Encryption (Chunked AES-256-GCM + Index)',
       vault_desc: 'Encrypts both file chunks (1 MiB AEAD frames) and the entire filename index inside Telegram.',
       vault_enable: 'Enable encryption', vault_disable: 'Turn off for new uploads', vault_change: 'Change password',
@@ -108,6 +126,26 @@
     },
   };
 
+  const HEX_RE = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
+  const FONT_RE = /^[\p{L}\p{N} _-]{1,64}$/u;
+  const COLOR_VAR_MAP = {
+    window: '--rf-window',
+    sidebar: '--rf-sidebar',
+    content: '--rf-content',
+    card: '--rf-card',
+    text: '--rf-text',
+    text_secondary: '--rf-text-secondary',
+    text_tertiary: '--rf-text-tertiary',
+    border: '--rf-border',
+    divider: '--rf-divider',
+    accent: '--rf-accent',
+    accent_text: '--rf-accent-text',
+    hover: '--rf-hover',
+    pressed: '--rf-pressed',
+    selection: '--rf-selection',
+    danger: '--rf-danger',
+  };
+
   const $ = (id) => document.getElementById(id);
   let state = null;
   let lang = 'ru';
@@ -116,6 +154,7 @@
   let editingKey = false;
   let qrRequested = false;
   let loadedDialogs = [];
+  let loadedThemes = [];
   let settingsDirty = false;
   let syncDirty = false;
   let pendingBackupEnvelope = '';
@@ -154,6 +193,92 @@
     for (const el of document.querySelectorAll('[data-i18n]')) {
       el.textContent = t(el.dataset.i18n);
     }
+    populateThemeOptions(state && state.appearance ? state.appearance.themeSetting : 'auto');
+  }
+
+  function applyAppearance(ap) {
+    if (!ap || typeof ap !== 'object') return;
+    const root = document.documentElement;
+    if (ap.theme === 'light' || ap.theme === 'dark' || ap.theme === 'black') {
+      root.dataset.theme = ap.theme;
+    }
+    const colors = ap.colors || {};
+    for (const [key, cssVar] of Object.entries(COLOR_VAR_MAP)) {
+      const val = colors[key];
+      if (typeof val === 'string' && HEX_RE.test(val)) {
+        root.style.setProperty(cssVar, val);
+      }
+    }
+    if (typeof ap.font === 'string' && FONT_RE.test(ap.font)) {
+      root.style.setProperty('--rf-font', JSON.stringify(ap.font));
+    }
+    if (typeof ap.textPercent === 'number' && Number.isFinite(ap.textPercent)) {
+      const pct = Math.min(125, Math.max(75, ap.textPercent));
+      root.style.setProperty('--rf-text-scale', String(pct / 100));
+    }
+    if (ap.language && ap.language !== lang && (ap.language === 'ru' || ap.language === 'en')) {
+      lang = ap.language;
+      applyI18n();
+    }
+    $('appearSource').textContent = ap.source || '—';
+    const matLabel = ap.material === 'glass'
+      ? `glass → ${ap.effectiveBackdrop}`
+      : (ap.effectiveBackdrop || ap.material || 'solid');
+    $('appearMeta').textContent = `${ap.font || 'System'} · ${ap.textPercent || 100}% · ${matLabel}`;
+    populateThemeOptions(ap.themeSetting || 'auto');
+    if (document.activeElement !== $('selMaterial')) {
+      $('selMaterial').value = ap.materialSetting || 'auto';
+    }
+    if (document.activeElement !== $('selLang')) {
+      $('selLang').value = ap.languageSetting || 'auto';
+    }
+  }
+
+  function populateThemeOptions(selected) {
+    const sel = $('selTheme');
+    if (!sel) return;
+    const opts = [
+      { value: 'auto', label: t('theme_auto') },
+      { value: 'system', label: t('theme_system') },
+      { value: 'light', label: t('theme_light') },
+      { value: 'dark', label: t('theme_dark') },
+      { value: 'black', label: t('theme_black') },
+    ];
+    for (const th of loadedThemes) {
+      if (th.source === 'builtin' && th.id === 'black') continue;
+      if (th.source === 'builtin' && (th.id === 'default-dark' || th.id === 'default-light')) {
+        opts.push({ value: th.id, label: th.name });
+      } else if (th.source === 'builtin') {
+        opts.push({ value: th.id, label: th.name });
+      } else {
+        opts.push({ value: th.id, label: `${th.name} (theme.toml)` });
+      }
+    }
+    const key = opts.map((o) => `${o.value}=${o.label}`).join('|');
+    if (sel.dataset.k !== key) {
+      sel.textContent = '';
+      for (const o of opts) {
+        const el = document.createElement('option');
+        el.value = o.value;
+        el.textContent = o.label;
+        sel.appendChild(el);
+      }
+      sel.dataset.k = key;
+    }
+    if (document.activeElement !== sel && selected) {
+      sel.value = selected;
+    }
+  }
+
+  async function refreshThemes() {
+    try {
+      const r = await fetch('/api/themes');
+      const j = await r.json();
+      if (Array.isArray(j)) {
+        loadedThemes = j;
+        populateThemeOptions(state && state.appearance ? state.appearance.themeSetting : 'auto');
+      }
+    } catch (_) {}
   }
 
   let toastTimer;
@@ -197,7 +322,9 @@
 
   function render(s) {
     state = s;
-    if (s.language && s.language !== lang) {
+    if (s.appearance) {
+      applyAppearance(s.appearance);
+    } else if (s.language && s.language !== lang) {
       lang = s.language;
       applyI18n();
     }
@@ -207,8 +334,27 @@
     $('mainNav').classList.toggle('hidden', !loggedIn);
     $('userBadge').textContent = s.user ? (s.user.name || s.user.phone || s.user.username) : '';
 
-    // Update banner
-    const hasUpd = s.update && s.update.available;
+    const sDot = $('sidebarDot');
+    const sLbl = $('sidebarStatus');
+    if (s.mounted) {
+      sDot.className = 'status-dot mounted';
+      sLbl.textContent = t('status_mounted');
+    } else if (loggedIn) {
+      sDot.className = 'status-dot connected';
+      sLbl.textContent = t('status_connected');
+    } else if (s.status === 'reconnecting') {
+      sDot.className = 'status-dot';
+      sLbl.textContent = t('status_connecting');
+    } else {
+      sDot.className = 'status-dot';
+      sLbl.textContent = t('status_offline');
+    }
+
+    // Update banner (always suppressed in rustyfiles add-on mode)
+    const isAddon = !!s.addonMode;
+    $('btnCheckUpdate').classList.toggle('hidden', isAddon);
+    $('addonUpdateNote').classList.toggle('hidden', !isAddon);
+    const hasUpd = !isAddon && s.update && s.update.available;
     $('updateBanner').classList.toggle('hidden', !hasUpd);
     if (hasUpd) {
       $('updateText').textContent = lang === 'ru'
@@ -439,6 +585,7 @@
       if (!item.ok) {
         const btn = document.createElement('button');
         btn.className = 'btn ghost sm';
+        btn.type = 'button';
         btn.textContent = info.btn;
         btn.addEventListener('click', async () => {
           if (info.action === 'install-winfsp') {
@@ -462,7 +609,7 @@
       if (!alive.has(id)) transferSamples.delete(id);
     }
     if (!list.length) {
-      box.className = 'list-empty muted';
+      box.className = 'list-empty muted small';
       box.textContent = t('no_transfers');
       return;
     }
@@ -513,6 +660,7 @@
       if (tr.cancelable) {
         const cbtn = document.createElement('button');
         cbtn.className = 'btn danger sm';
+        cbtn.type = 'button';
         cbtn.textContent = lang === 'ru' ? 'Отменить' : 'Cancel';
         cbtn.addEventListener('click', () => post('/api/transfer/cancel', { id: tr.id }));
         right.appendChild(cbtn);
@@ -554,12 +702,14 @@
       if (f.off) {
         const rb = document.createElement('button');
         rb.className = 'btn primary sm';
+        rb.type = 'button';
         rb.textContent = lang === 'ru' ? 'Вернуть' : 'Restore';
         rb.addEventListener('click', () => post('/api/folder/reactivate', { key: f.key }));
         actions.appendChild(rb);
       }
       const fb = document.createElement('button');
       fb.className = 'btn ghost sm';
+      fb.type = 'button';
       fb.textContent = lang === 'ru' ? 'Забыть' : 'Forget';
       fb.addEventListener('click', () => post('/api/folder/forget', { key: f.key }));
       actions.appendChild(fb);
@@ -590,7 +740,10 @@
 
   // Event wiring
   for (const b of document.querySelectorAll('.nav-btn')) {
-    b.addEventListener('click', () => showTab(b.dataset.tab));
+    b.addEventListener('click', () => {
+      showTab(b.dataset.tab);
+      if (b.dataset.tab === 'settings') refreshThemes();
+    });
   }
   for (const b of document.querySelectorAll('.tab-btn')) {
     b.addEventListener('click', () => {
@@ -612,7 +765,24 @@
     const next = lang === 'ru' ? 'en' : 'ru';
     lang = next;
     applyI18n();
-    post('/api/settings', { language: next });
+    post('/api/appearance', { languageSetting: next });
+  });
+
+  async function saveAppearancePref(patch) {
+    const cur = (state && state.appearance) || {};
+    const res = await post('/api/appearance', {
+      themeSetting: patch.themeSetting ?? cur.themeSetting ?? 'auto',
+      materialSetting: patch.materialSetting ?? cur.materialSetting ?? 'auto',
+      languageSetting: patch.languageSetting ?? cur.languageSetting ?? 'auto',
+    });
+    if (res.ok && res.data) applyAppearance(res.data);
+  }
+  $('selTheme').addEventListener('change', () => saveAppearancePref({ themeSetting: $('selTheme').value }));
+  $('selMaterial').addEventListener('change', () => saveAppearancePref({ materialSetting: $('selMaterial').value }));
+  $('selLang').addEventListener('change', () => saveAppearancePref({ languageSetting: $('selLang').value }));
+  $('btnOpenThemes').addEventListener('click', async () => {
+    await post('/api/themes/open');
+    refreshThemes();
   });
 
   $('btnSaveKey').addEventListener('click', async () => {
@@ -801,6 +971,7 @@
     const r = await post('/api/update/check');
     if (r.ok && !r.data.available) toast(lang === 'ru' ? 'Установлена последняя версия' : 'Up to date');
   });
+
   function fallbackCopyText(text) {
     const ta = document.createElement('textarea');
     ta.value = text;
@@ -833,11 +1004,15 @@
   $('btnLogout').addEventListener('click', () => post('/api/auth/logout'));
 
   applyI18n();
+  refreshThemes();
 
   const es = new EventSource('/api/events');
   es.onmessage = (ev) => {
     try { render(JSON.parse(ev.data)); } catch (_) {}
   };
+  es.addEventListener('appearance', (ev) => {
+    try { applyAppearance(JSON.parse(ev.data)); } catch (_) {}
+  });
   es.onerror = () => {
     // Reconnects automatically.
   };

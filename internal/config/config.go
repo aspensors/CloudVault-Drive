@@ -43,6 +43,9 @@ type Config struct {
 	SyncTime          string `json:"syncTime,omitempty"` // "HH:MM"
 	SortSavedChannels bool   `json:"sortSavedChannels,omitempty"`
 	Language          string `json:"language,omitempty"` // "ru" | "en"
+	ThemeSetting      string `json:"themeSetting,omitempty"`    // "auto" | "system" | "light" | "dark" | "black" | preset | "theme:<dir>"
+	MaterialSetting   string `json:"materialSetting,omitempty"` // "auto" | "mica" | "micaalt" | "acrylic" | "solid"
+	LanguageSetting   string `json:"languageSetting,omitempty"` // "auto" | "en" | "ru"
 	UpdateRepo        string `json:"updateRepo,omitempty"`
 	UpdateCheckedAt   int64  `json:"updateCheckedAt,omitempty"`
 	UpdateTag         string `json:"updateTag,omitempty"`
@@ -140,6 +143,15 @@ func (c *Config) Defaults() {
 	}
 	if c.Language != "en" {
 		c.Language = "ru"
+	}
+	if c.ThemeSetting == "" {
+		c.ThemeSetting = "auto"
+	}
+	if c.MaterialSetting == "" {
+		c.MaterialSetting = "auto"
+	}
+	if c.LanguageSetting == "" {
+		c.LanguageSetting = "auto"
 	}
 	if c.UpdateRepo == "" {
 		c.UpdateRepo = "aspensors/CloudVault-Drive"
