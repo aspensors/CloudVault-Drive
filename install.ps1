@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   CloudVault Drive — auto-updater & interactive dependency installer for Windows.
   Automatically installs/updates CloudVault.exe (SHA-256 verified) and cleans up
