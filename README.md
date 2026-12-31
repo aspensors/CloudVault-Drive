@@ -38,6 +38,8 @@ The installer **automatically installs/updates `CloudVault Drive`** (with SHA-25
 3. Automatically cleans known leftovers (`*.exe~`, `*.download`, `*.tmp`, `*.old`, used `winfsp.msi`, and stale `rclone-cache/tmp`), and asks `[y/N]` before removing any other unexpected files (while skipping user/system folders and source repos).
 4. Never deletes your Telegram keys (`.env`), config (`%APPDATA%\CloudVaultDrive\config.json`), session, or index.
 
+*Interactive runs let you choose the install folder (press `Enter` for the default path; pass `-InstallDir` / `--dir` or set `CLOUDVAULT_INSTALL_DIR` to skip the prompt).*
+
 ### Windows (PowerShell)
 
 **One command:**

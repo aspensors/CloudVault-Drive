@@ -74,6 +74,103 @@ function Verify-Sha256([string]$filePath, $asset) {
   }
 }
 
+function Get-ProtectedDirReason([string]$dirPath) {
+  if (-not $dirPath) { return $null }
+  try {
+    $full = [System.IO.Path]::GetFullPath($dirPath)
+  } catch {
+    return "'$dirPath' is not a valid path"
+  }
+  $norm = $full.TrimEnd('\')
+  $root = [System.IO.Path]::GetPathRoot($full)
+  if ($root -and $norm.ToLowerInvariant() -eq $root.TrimEnd('\').ToLowerInvariant()) {
+    return "'$full' is a drive root"
+  }
+  $knownUserFolders = @(
+    $env:USERPROFILE,
+    $env:LOCALAPPDATA,
+    $env:APPDATA,
+    $env:TEMP,
+    $env:ProgramFiles,
+    ${env:ProgramFiles(x86)},
+    [Environment]::GetFolderPath('Desktop'),
+    [Environment]::GetFolderPath('MyDocuments'),
+    [Environment]::GetFolderPath('MyPictures'),
+    [Environment]::GetFolderPath('MyMusic'),
+    [Environment]::GetFolderPath('MyVideos'),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Desktop' }),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Documents' }),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Pictures' }),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Music' }),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Videos' }),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Downloads' })
+  ) | Where-Object { $_ } | ForEach-Object { ([System.IO.Path]::GetFullPath($_)).TrimEnd('\').ToLowerInvariant() }
+  if ($knownUserFolders -contains $norm.ToLowerInvariant()) {
+    return "'$full' is a protected user/system folder"
+  }
+  if ((Test-Path -LiteralPath (Join-Path $full '.git')) -or (Test-Path -LiteralPath (Join-Path $full 'go.mod'))) {
+    return "'$full' is a source repository (.git / go.mod)"
+  }
+  return $null
+}
+
+function Resolve-UserInstallPath([string]$raw, [string]$defaultPath) {
+  $val = if ($null -eq $raw) { '' } else { $raw.Trim() }
+  if ($val.Length -ge 2) {
+    if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+      $val = $val.Substring(1, $val.Length - 2).Trim()
+    }
+  }
+  if (-not $val) {
+    return ([System.IO.Path]::GetFullPath($defaultPath)).TrimEnd('\')
+  }
+  if ($val -eq '~') {
+    $val = $env:USERPROFILE
+  } elseif ($val -like '~/*' -or $val -like '~\*') {
+    $val = Join-Path $env:USERPROFILE $val.Substring(2)
+  }
+  $val = [Environment]::ExpandEnvironmentVariables($val)
+  $full = [System.IO.Path]::GetFullPath($val)
+  $root = [System.IO.Path]::GetPathRoot($full)
+  if ($root -and $full.TrimEnd('\').ToLowerInvariant() -eq $root.TrimEnd('\').ToLowerInvariant()) {
+    return $root
+  }
+  return $full.TrimEnd('\')
+}
+
+function Select-InstallDir([string]$defaultDir) {
+  $normDefault = ([System.IO.Path]::GetFullPath($defaultDir)).TrimEnd('\')
+  Write-Host "Default install folder: $normDefault" -ForegroundColor Cyan
+  while ($true) {
+    $entered = Read-Host 'Install folder (press Enter for default)'
+    if ($null -eq $entered) { return $normDefault }
+    try {
+      $candidate = Resolve-UserInstallPath $entered $normDefault
+    } catch {
+      Write-Host "  [WARN] Invalid path: $($_.Exception.Message). Please try again." -ForegroundColor Yellow
+      continue
+    }
+    $reason = Get-ProtectedDirReason $candidate
+    if ($reason) {
+      Write-Host "  [WARN] $reason — please choose a dedicated subfolder (e.g. D:\Apps\CloudVault)." -ForegroundColor Yellow
+      continue
+    }
+    if (-not (Test-Path -LiteralPath $candidate)) {
+      Write-Host "  [INFO] Folder will be created: $candidate" -ForegroundColor Yellow
+    }
+    Write-Host "Install folder: $candidate"
+    if ($candidate.ToLowerInvariant() -ne $normDefault.ToLowerInvariant()) {
+      $cont = Read-Host 'Continue? [Y/n]'
+      if ($cont -match '^(n|no|н|нет)$') { continue }
+    }
+    return $candidate
+  }
+}
+
+if ((-not $PSBoundParameters.ContainsKey('InstallDir')) -and (-not $CheckOnly) -and (-not [Console]::IsInputRedirected)) {
+  $InstallDir = Select-InstallDir $InstallDir
+}
+
 Write-Host '=================================================' -ForegroundColor Cyan
 Write-Host '  CloudVault Drive — Installer & Dependency Check' -ForegroundColor Cyan
 Write-Host "  Install folder: $InstallDir"
@@ -288,23 +385,7 @@ function Remove-OrReport([string]$targetPath) {
 
 if (Test-Path -LiteralPath $InstallDir) {
   $resolvedDir = (Resolve-Path -LiteralPath $InstallDir).Path.TrimEnd('\')
-  $knownUserFolders = @(
-    $env:USERPROFILE,
-    $env:LOCALAPPDATA,
-    $env:APPDATA,
-    $env:TEMP,
-    $env:ProgramFiles,
-    ${env:ProgramFiles(x86)},
-    [Environment]::GetFolderPath('Desktop'),
-    [Environment]::GetFolderPath('MyDocuments'),
-    [Environment]::GetFolderPath('MyPictures'),
-    [Environment]::GetFolderPath('MyMusic'),
-    [Environment]::GetFolderPath('MyVideos'),
-    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Downloads' }),
-    [IO.Path]::GetPathRoot($resolvedDir)
-  ) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() }
-  $isProtectedDir = $knownUserFolders -contains $resolvedDir.ToLowerInvariant()
-  $isSourceRepo = (Test-Path -LiteralPath (Join-Path $resolvedDir '.git')) -or (Test-Path -LiteralPath (Join-Path $resolvedDir 'go.mod'))
+  $protectedReason = Get-ProtectedDirReason $resolvedDir
 
   # Always auto-remove known CloudVault temporary leftovers (safe even in a source repo or shared folder).
   Get-ChildItem -LiteralPath $resolvedDir -Force -File -ErrorAction SilentlyContinue |
@@ -315,10 +396,8 @@ if (Test-Path -LiteralPath $InstallDir) {
   }
 
   # Never auto-delete unknown files; skip protected/repo dirs and ask [y/N] in any other folder.
-  if ($isProtectedDir) {
-    Write-Host "  [SKIP] '$resolvedDir' is a user/system folder — only temp leftovers were cleaned." -ForegroundColor Yellow
-  } elseif ($isSourceRepo) {
-    Write-Host '  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact.' -ForegroundColor Yellow
+  if ($protectedReason) {
+    Write-Host "  [SKIP] $protectedReason — only temp leftovers were cleaned." -ForegroundColor Yellow
   } else {
     $keepRoot = @('cloudvault.exe', '.cloudvault-version', '.env', 'portable', 'cloudvault-data', 'deps')
     $extraItems = @()

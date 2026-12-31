@@ -7,17 +7,70 @@ set -euo pipefail
 # session/config, index, and portable data. Asks [y/N] for system deps (FUSE, rclone).
 
 REPO="aspensors/CloudVault-Drive"
-INSTALL_DIR="${CLOUDVAULT_INSTALL_DIR:-$HOME/.local/share/cloudvault-drive}"
+DIR_EXPLICIT=0
+if [ -n "${CLOUDVAULT_INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$CLOUDVAULT_INSTALL_DIR"
+  DIR_EXPLICIT=1
+else
+  INSTALL_DIR="$HOME/.local/share/cloudvault-drive"
+fi
 CHECK_ONLY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check-only) CHECK_ONLY=1 ;;
-    --dir) shift; INSTALL_DIR="$1" ;;
+    --dir)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "Missing path argument for --dir" >&2
+        exit 1
+      fi
+      shift
+      INSTALL_DIR="$1"
+      DIR_EXPLICIT=1
+      ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
   esac
   shift
 done
+
+is_protected_dir() {
+  case "$1" in
+    /|/usr|/usr/local|/usr/local/bin|/Applications|"$HOME"|"${XDG_DATA_HOME:-$HOME/.local/share}"|"$HOME/Desktop"|"$HOME/Downloads"|"$HOME/Documents"|"$HOME/Music"|"$HOME/Pictures"|"$HOME/Videos")
+      return 0 ;;
+  esac
+  return 1
+}
+
+protected_dir_reason() {
+  local cand="$1"
+  if is_protected_dir "$cand"; then
+    printf "'%s' is a protected user/system folder" "$cand"
+    return 0
+  fi
+  if [ -d "$cand/.git" ] || [ -f "$cand/go.mod" ]; then
+    printf "'%s' is a source repository (.git / go.mod)" "$cand"
+    return 0
+  fi
+  return 1
+}
+
+normalize_install_dir() {
+  python3 -c '
+import os, sys
+raw = sys.argv[1].strip()
+if len(raw) >= 2 and ((raw[0] == "\"" and raw[-1] == "\"") or (raw[0] == "\x27" and raw[-1] == "\x27")):
+    raw = raw[1:-1].strip()
+if not raw:
+    print(os.path.abspath(os.path.expanduser(sys.argv[2])))
+    sys.exit(0)
+if raw == "~":
+    raw = os.environ.get("HOME", raw)
+elif raw.startswith("~/"):
+    raw = os.path.join(os.environ.get("HOME", "~"), raw[2:])
+raw = os.path.expandvars(raw)
+print(os.path.abspath(os.path.expanduser(raw)))
+' "$1" "$2"
+}
 
 confirm() {
   if [ "$CHECK_ONLY" -eq 1 ]; then return 1; fi
@@ -107,6 +160,35 @@ sys.exit(0 if got.lower() == sys.argv[2].lower() else 1)
       ;;
   esac
 }
+
+DEFAULT_DIR="$(normalize_install_dir "$INSTALL_DIR" "$INSTALL_DIR")"
+INSTALL_DIR="$DEFAULT_DIR"
+
+if [ "$DIR_EXPLICIT" -eq 0 ] && [ "$CHECK_ONLY" -eq 0 ] && [ -t 0 ]; then
+  echo "Default install folder: $DEFAULT_DIR"
+  while true; do
+    printf "Install folder [%s]: " "$DEFAULT_DIR"
+    IFS= read -r RAW_DIR || { RAW_DIR=""; break; }
+    CAND="$(normalize_install_dir "$RAW_DIR" "$DEFAULT_DIR")"
+    if REASON="$(protected_dir_reason "$CAND")"; then
+      echo "  [WARN] $REASON — please choose a dedicated subfolder (e.g. \$HOME/Apps/cloudvault)."
+      continue
+    fi
+    if [ ! -e "$CAND" ]; then
+      echo "  [INFO] Folder will be created: $CAND"
+    fi
+    echo "Install folder: $CAND"
+    if [ "$CAND" != "$DEFAULT_DIR" ]; then
+      printf "Continue? [Y/n] "
+      IFS= read -r CONT_ANS || CONT_ANS=""
+      case "$CONT_ANS" in
+        n|N|no|NO|н|Н|нет|НЕТ) continue ;;
+      esac
+    fi
+    INSTALL_DIR="$CAND"
+    break
+  done
+fi
 
 echo "================================================="
 echo "  CloudVault Drive — Installer & Dependency Check"
@@ -244,14 +326,6 @@ remove_or_report() {
   fi
 }
 
-is_protected_dir() {
-  case "$1" in
-    /|"$HOME"|"${XDG_DATA_HOME:-$HOME/.local/share}"|"$HOME/Desktop"|"$HOME/Downloads"|"$HOME/Documents"|"$HOME/Music"|"$HOME/Pictures"|"$HOME/Videos"|/Applications|/usr/local|/usr/local/bin)
-      return 0 ;;
-  esac
-  return 1
-}
-
 if [ -d "$INSTALL_DIR" ]; then
   REAL_DIR="$(cd "$INSTALL_DIR" && pwd)"
   # Always remove known CloudVault temp leftovers.
@@ -262,10 +336,8 @@ if [ -d "$INSTALL_DIR" ]; then
   done
   shopt -u nullglob
 
-  if is_protected_dir "$REAL_DIR"; then
-    echo "  [SKIP] '$REAL_DIR' is a user/system folder — only temp leftovers were cleaned."
-  elif [ -d "$REAL_DIR/.git" ] || [ -f "$REAL_DIR/go.mod" ]; then
-    echo "  [SKIP] Source repository detected (.git / go.mod) — keeping project files intact."
+  if REASON="$(protected_dir_reason "$REAL_DIR")"; then
+    echo "  [SKIP] $REASON — only temp leftovers were cleaned."
   else
     EXTRA_ITEMS=()
     EXTRA_COUNT=0
