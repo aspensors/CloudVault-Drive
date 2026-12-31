@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -49,7 +50,7 @@ func DetectAddonMode(exePath string) bool {
 	if exePath == "" {
 		return false
 	}
-	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(exePath)))
+	norm := strings.ToLower(path.Clean(strings.ReplaceAll(exePath, "\\", "/")))
 	return strings.Contains(norm, "/addons/") || strings.Contains(norm, "/rustyfiles-addons/")
 }
 
