@@ -13,6 +13,7 @@ import (
 )
 
 func main() {
+	initDPIAwareness()
 	opts := parseArgs(os.Args[1:])
 
 	// Load optional local .env overrides (never hardcoded in source).

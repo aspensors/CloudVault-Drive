@@ -196,6 +196,119 @@
     populateThemeOptions(state && state.appearance ? state.appearance.themeSetting : 'auto');
   }
 
+  function parseHexRGB(hex) {
+    if (typeof hex !== 'string' || !HEX_RE.test(hex)) return null;
+    const h = hex.slice(1);
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  }
+
+  function rgbaFromHex(hex, fallbackRgb, alpha) {
+    const rgb = parseHexRGB(hex) || fallbackRgb;
+    const a = Math.max(0, Math.min(1, alpha));
+    return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a.toFixed(3)})`;
+  }
+
+  const isDesktop = Boolean(window.__cvDesktop);
+  function postWin(cmd) {
+    if (!isDesktop) return;
+    const allowed = ['win:minimize', 'win:maximize', 'win:close', 'win:drag', 'win:resize-n', 'win:resize-nw', 'win:resize-ne'];
+    if (!allowed.includes(cmd)) return;
+    if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+      window.chrome.webview.postMessage(cmd);
+    }
+  }
+
+  window.__cvSetWindowState = (info) => {
+    if (!isDesktop || !info || typeof info !== 'object') return;
+    const root = document.documentElement;
+    if (typeof info.active === 'boolean') {
+      root.dataset.active = info.active ? 'true' : 'false';
+    }
+    if (typeof info.maximized === 'boolean') {
+      root.dataset.maximized = info.maximized ? 'true' : 'false';
+      const icoMax = $('icoMax');
+      const icoRestore = $('icoRestore');
+      if (icoMax && icoRestore) {
+        icoMax.classList.toggle('hidden', info.maximized);
+        icoRestore.classList.toggle('hidden', !info.maximized);
+      }
+    }
+  };
+
+  function setupDesktopChrome() {
+    if (!isDesktop) return;
+    document.documentElement.dataset.desktop = 'true';
+    document.documentElement.dataset.active = 'true';
+    const tb = $('titlebar');
+    if (tb) tb.classList.remove('hidden');
+    const minBtn = $('btnWinMin');
+    const maxBtn = $('btnWinMax');
+    const closeBtn = $('btnWinClose');
+    const drag = $('titlebarDrag');
+    const rN = $('resizeTop');
+    const rNW = $('resizeTopLeft');
+    const rNE = $('resizeTopRight');
+    if (minBtn) minBtn.addEventListener('click', () => postWin('win:minimize'));
+    if (maxBtn) maxBtn.addEventListener('click', () => postWin('win:maximize'));
+    if (closeBtn) closeBtn.addEventListener('click', () => postWin('win:close'));
+    if (drag) {
+      drag.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && e.detail === 1) postWin('win:drag');
+      });
+      drag.addEventListener('dblclick', (e) => {
+        if (e.button === 0) postWin('win:maximize');
+      });
+    }
+    if (rN) rN.addEventListener('mousedown', (e) => { if (e.button === 0) postWin('win:resize-n'); });
+    if (rNW) rNW.addEventListener('mousedown', (e) => { if (e.button === 0) postWin('win:resize-nw'); });
+    if (rNE) rNE.addEventListener('mousedown', (e) => { if (e.button === 0) postWin('win:resize-ne'); });
+  }
+
+  function applySurfaceTokens(ap) {
+    const root = document.documentElement;
+    const isLight = ap.theme === 'light';
+    const effective = (isDesktop && ap.effectiveBackdrop) ? ap.effectiveBackdrop : 'solid';
+    root.dataset.backdrop = effective;
+
+    if (!isDesktop || effective === 'solid') {
+      root.style.setProperty('--rf-titlebar-bg', 'var(--rf-sidebar)');
+      root.style.setProperty('--rf-sidebar-bg', 'var(--rf-sidebar)');
+      root.style.setProperty('--rf-workspace-bg', 'var(--rf-content)');
+      root.style.setProperty('--rf-card-bg', 'var(--rf-card)');
+      root.style.setProperty('--rf-card-hover-border', 'var(--rf-border)');
+      root.style.setProperty('--rf-ctrl-bg', 'var(--rf-content)');
+      return;
+    }
+
+    const c = ap.colors || {};
+    const fbSide = isLight ? [234, 234, 234] : [25, 25, 25];
+    const fbContent = isLight ? [250, 250, 250] : [20, 20, 20];
+    const fbCard = isLight ? [255, 255, 255] : [37, 37, 37];
+    const isGlass = ap.material === 'glass';
+
+    const sideAlpha = isGlass
+      ? (typeof ap.glassWindowAlpha === 'number' ? Math.max(isLight ? 0.25 : 0.22, ap.glassWindowAlpha) : (isLight ? 0.28 : 0.26))
+      : (isLight ? 0.42 : 0.34);
+    const workAlpha = isGlass
+      ? (typeof ap.glassContentAlpha === 'number' ? Math.max(isLight ? 0.35 : 0.32, ap.glassContentAlpha) : (isLight ? 0.42 : 0.38))
+      : (isLight ? 0.60 : 0.50);
+    const cardAlpha = isGlass
+      ? (isLight ? 0.72 : 0.64)
+      : (isLight ? 0.78 : 0.68);
+    const ctrlAlpha = isLight ? 0.68 : 0.54;
+
+    root.style.setProperty('--rf-titlebar-bg', rgbaFromHex(c.sidebar || c.window, fbSide, sideAlpha));
+    root.style.setProperty('--rf-sidebar-bg', rgbaFromHex(c.sidebar || c.window, fbSide, sideAlpha));
+    root.style.setProperty('--rf-workspace-bg', rgbaFromHex(c.content || c.window, fbContent, workAlpha));
+    root.style.setProperty('--rf-card-bg', rgbaFromHex(c.card, fbCard, cardAlpha));
+    root.style.setProperty('--rf-card-hover-border', isLight ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.18)');
+    root.style.setProperty('--rf-ctrl-bg', rgbaFromHex(c.content || c.window, fbContent, ctrlAlpha));
+  }
+
   function applyAppearance(ap) {
     if (!ap || typeof ap !== 'object') return;
     const root = document.documentElement;
@@ -209,6 +322,7 @@
         root.style.setProperty(cssVar, val);
       }
     }
+    applySurfaceTokens(ap);
     if (typeof ap.font === 'string' && FONT_RE.test(ap.font)) {
       root.style.setProperty('--rf-font', JSON.stringify(ap.font));
     }
@@ -1003,6 +1117,7 @@
   $('btnUpdateSkip').addEventListener('click', () => state && state.update && post('/api/update/ignore', { version: state.update.version }));
   $('btnLogout').addEventListener('click', () => post('/api/auth/logout'));
 
+  setupDesktopChrome();
   applyI18n();
   refreshThemes();
 

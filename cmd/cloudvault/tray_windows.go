@@ -4,6 +4,7 @@ package main
 
 import (
 	_ "embed"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,8 +13,6 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
-
-	"github.com/jchv/go-webview2"
 
 	"cloudvault/internal/appearance"
 	"cloudvault/internal/engine"
@@ -46,7 +45,6 @@ const (
 	swHide        = 0
 	swShow        = 5
 	swRestore     = 9
-	gwlWndProc    = -4
 	iconSmall     = 0
 	iconBig       = 1
 
@@ -91,8 +89,6 @@ var (
 	procSetForegroundWnd   = modUser32.NewProc("SetForegroundWindow")
 	procShowWindow         = modUser32.NewProc("ShowWindow")
 	procIsIconic           = modUser32.NewProc("IsIconic")
-	procSetWindowLongPtrW  = modUser32.NewProc("SetWindowLongPtrW")
-	procCallWindowProcW    = modUser32.NewProc("CallWindowProcW")
 	procShellNotifyIconW   = modShell32.NewProc("Shell_NotifyIconW")
 	procDwmSetWindowAttrib = modDwmapi.NewProc("DwmSetWindowAttribute")
 )
@@ -140,9 +136,8 @@ var (
 	trayUI      *webui.Server
 	trayHwnd    atomic.Uintptr
 	mainHwnd    uintptr
-	origWndProc uintptr
 	appQuitting atomic.Bool
-	activeWV    atomic.Pointer[webview2.WebView]
+	activeHostP atomic.Pointer[desktopHost]
 	trayNID     notifyIconDataW
 	lastTrayTip string
 )
@@ -250,10 +245,13 @@ func applyWindowAppearance(hwnd uintptr, res appearance.Resolved) {
 	if res.Theme == "light" {
 		dark = 0
 	}
-	hr, _, _ := procDwmSetWindowAttrib.Call(hwnd, dwmUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
-	if hr != 0 {
-		procDwmSetWindowAttrib.Call(hwnd, dwmUseImmersiveDarkMode19, uintptr(unsafe.Pointer(&dark)), 4)
+	hrDark, _, _ := procDwmSetWindowAttrib.Call(hwnd, dwmUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
+	if hrDark != 0 {
+		hrDark, _, _ = procDwmSetWindowAttrib.Call(hwnd, dwmUseImmersiveDarkMode19, uintptr(unsafe.Pointer(&dark)), 4)
 	}
+	round := int32(dwmWcpRound)
+	hrCorner, _, _ := procDwmSetWindowAttrib.Call(hwnd, dwmWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
+
 	var backdrop int32 = dwmBackdropNone
 	switch res.EffectiveBackdrop {
 	case "mica":
@@ -266,20 +264,29 @@ func applyWindowAppearance(hwnd uintptr, res appearance.Resolved) {
 		backdrop = dwmBackdropNone
 	}
 	// On Windows 10 attribute 38 returns E_INVALIDARG — falls back cleanly to solid.
-	hr, _, _ = procDwmSetWindowAttrib.Call(hwnd, dwmSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
-	if hr != 0 && backdrop != dwmBackdropNone {
-		solid := int32(dwmBackdropNone)
-		procDwmSetWindowAttrib.Call(hwnd, dwmSystemBackdropType, uintptr(unsafe.Pointer(&solid)), 4)
+	hrBackdrop, _, _ := procDwmSetWindowAttrib.Call(hwnd, dwmSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+	if hrBackdrop != 0 && backdrop != dwmBackdropNone {
+		backdrop = dwmBackdropNone
+		procDwmSetWindowAttrib.Call(hwnd, dwmSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+	}
+	var margins dwmMargins
+	if backdrop != dwmBackdropNone {
+		margins = dwmMargins{-1, -1, -1, -1}
+	}
+	hrMargins, _, _ := procDwmExtendFrameClient.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
+	if trayEngine != nil {
+		trayEngine.Log(fmt.Sprintf("DWM appearance: theme=%s dark=%d backdrop=%d hrDark=%#x hrCorner=%#x hrBackdrop=%#x hrMargins=%#x",
+			res.Theme, dark, backdrop, uint32(hrDark), uint32(hrCorner), uint32(hrBackdrop), uint32(hrMargins)))
 	}
 }
 
 func showMainWindow() {
-	if wvp := activeWV.Load(); wvp != nil {
-		(*wvp).Dispatch(func() {
+	if h := activeHostP.Load(); h != nil {
+		h.Dispatch(func() {
 			if mainHwnd == 0 {
 				return
 			}
-			if r, _, _ := procIsIconic.Call(mainHwnd); r != 0 {
+			if r, _, _ := procIsIconic.Call(mainHwnd); int32(r) != 0 {
 				procShowWindow.Call(mainHwnd, swRestore)
 			} else {
 				procShowWindow.Call(mainHwnd, swShow)
@@ -296,22 +303,9 @@ func requestQuit() {
 	if hwnd := trayHwnd.Load(); hwnd != 0 {
 		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}
-	if wvp := activeWV.Load(); wvp != nil {
-		wv := *wvp
-		wv.Dispatch(func() {
-			wv.Terminate()
-		})
+	if h := activeHostP.Load(); h != nil {
+		h.Terminate()
 	}
-}
-
-func subclassWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
-	if message == wmClose && !appQuitting.Load() {
-		// Hide to system tray instead of killing the mounted drive.
-		procShowWindow.Call(hwnd, swHide)
-		return 0
-	}
-	ret, _, _ := procCallWindowProcW.Call(origWndProc, hwnd, uintptr(message), wParam, lParam)
-	return ret
 }
 
 func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bool, sigCh <-chan os.Signal, shutdown func()) {
@@ -330,20 +324,9 @@ func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bo
 		requestQuit()
 	}()
 
-	// Create standalone native Windows desktop window powered by WebView2 (zero browser chrome).
-	w := webview2.NewWithOptions(webview2.WebViewOptions{
-		Debug:     false,
-		AutoFocus: true,
-		DataPath:  filepath.Join(dataDir, "webview2"),
-		WindowOptions: webview2.WindowOptions{
-			Title:  "CloudVault Drive",
-			Width:  1080,
-			Height: 740,
-			Center: true,
-		},
-	})
-	// Check fallback when WebView2 is unavailable.
-	if w == nil {
+	// Create transparent frameless WebView2 desktop host (zero browser chrome, DWM Mica/Acrylic).
+	host := newDesktopHost(dataDir, smallIcon, bigIcon, eng.Appearance(), hidden, eng.Log)
+	if host == nil {
 		eng.Log("WebView2 unavailable — falling back to browser window.")
 		if !hidden {
 			go webui.OpenAppWindow(ui.LaunchURL())
@@ -355,38 +338,29 @@ func runWithTray(eng *engine.Engine, ui *webui.Server, dataDir string, hidden bo
 		return
 	}
 
-	activeWV.Store(&w)
-	mainHwnd = uintptr(w.Window())
-	w.SetSize(880, 580, webview2.HintMin)
-	applyWindowAppearance(mainHwnd, eng.Appearance())
+	activeHostP.Store(host)
+	mainHwnd = host.hwnd
 	eng.SetOnAppearanceChange(func(res appearance.Resolved) {
-		if wvp := activeWV.Load(); wvp != nil {
-			(*wvp).Dispatch(func() {
+		if h := activeHostP.Load(); h != nil {
+			h.Dispatch(func() {
 				applyWindowAppearance(mainHwnd, res)
+				h.SetBackgroundColor(res)
 			})
 		}
 	})
-	procSendMessageW.Call(mainHwnd, wmSetIcon, iconSmall, smallIcon)
-	procSendMessageW.Call(mainHwnd, wmSetIcon, iconBig, bigIcon)
 
-	// Intercept X button -> hide to tray instead of quitting.
-	idx := int32(gwlWndProc)
-	origWndProc, _, _ = procSetWindowLongPtrW.Call(mainHwnd, uintptr(idx), syscall.NewCallback(subclassWndProc))
-
-	if hidden {
-		procShowWindow.Call(mainHwnd, swHide)
-	}
 	if !appQuitting.Load() {
-		w.Navigate(ui.LaunchURL())
-		w.Run()
+		host.Navigate(ui.LaunchURL())
+		host.Run()
 	}
 
 	appQuitting.Store(true)
 	if hwnd := trayHwnd.Load(); hwnd != 0 {
 		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}
-	activeWV.Store(nil)
-	w.Destroy()
+	activeHostP.Store(nil)
+	mainHwnd = 0
+	host.Destroy()
 	shutdown()
 }
 

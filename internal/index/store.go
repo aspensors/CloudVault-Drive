@@ -574,6 +574,34 @@ func (s *Store) ReplacePart(filePath string, partIndex int, updated PartRef) boo
 	return true
 }
 
+// UpdateSinglePartSize reconciles an unencrypted single-part Telegram photo whose stored size
+// (e.g. from PhotoSizeProgressive.Sizes) exceeded the actual EOF returned by upload.getFile.
+// It never deletes files and only updates when the backing PartRef still matches.
+func (s *Store) UpdateSinglePartSize(filePath string, expected PartRef, newSize int64) bool {
+	if newSize <= 0 || expected.Crypto != nil || expected.Thumb == "" {
+		return false
+	}
+	s.mu.Lock()
+	n, ok := s.nodes[KeyOf(filePath)]
+	if !ok || n.Type != "file" || len(n.Parts) != 1 {
+		s.mu.Unlock()
+		return false
+	}
+	cur := n.Parts[0]
+	if cur.Crypto != nil || cur.Thumb != expected.Thumb || cur.Tag() != expected.Tag() || newSize >= cur.Size {
+		s.mu.Unlock()
+		return false
+	}
+	n.Parts[0].Size = newSize
+	n.Size = newSize
+	cb := s.changedLocked()
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return true
+}
+
 // SetMTime updates a node's modification time (Unix ms) if it exists and mtime > 0.
 func (s *Store) SetMTime(p string, mtime int64) bool {
 	if mtime <= 0 {

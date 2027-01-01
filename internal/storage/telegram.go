@@ -953,6 +953,16 @@ func (t *TelegramClient) ReadRange(ctx context.Context, part index.PartRef, star
 }
 
 func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, start, end int64, fn func(chunk []byte) error) error {
+	return readRawRangeWith(ctx, part, start, end, t.fetchCachedChunk, fn)
+}
+
+func readRawRangeWith(
+	ctx context.Context,
+	part index.PartRef,
+	start, end int64,
+	fetchFn func(ctx context.Context, part index.PartRef, offset int64) ([]byte, error),
+	fn func(chunk []byte) error,
+) error {
 	if end < start {
 		return nil
 	}
@@ -965,6 +975,9 @@ func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, s
 		data []byte
 		err  error
 	}
+	expected := end - start + 1
+	var written int64
+	prevChunkFull := false
 	// Ramp from 1 to readParallel after the first chunk so Explorer icon bursts stay snappy.
 	i := 0
 	for i < len(offsets) {
@@ -982,7 +995,7 @@ func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, s
 			wg.Add(1)
 			go func(idx int, offset int64) {
 				defer wg.Done()
-				b, err := t.fetchCachedChunk(ctx, part, offset)
+				b, err := fetchFn(ctx, part, offset)
 				results[idx] = chunkRes{data: b, err: err}
 			}(bi, off)
 		}
@@ -1004,12 +1017,40 @@ func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, s
 				if err := fn(r.data[s:e]); err != nil {
 					return err
 				}
+				written += e - s
 			}
 			if int64(len(r.data)) < readChunkSize {
-				return nil // EOF
+				if written < expected {
+					var confirmed int64
+					if len(r.data) > 0 {
+						confirmed = o + int64(len(r.data))
+					} else if o > 0 && prevChunkFull {
+						confirmed = o
+					}
+					return &ShortReadError{
+						Offset:        o + int64(len(r.data)),
+						ConfirmedSize: confirmed,
+						Expected:      expected,
+						Got:           written,
+						PartSize:      part.Size,
+						Thumb:         part.Thumb,
+						EOF:           true,
+					}
+				}
+				return nil
 			}
+			prevChunkFull = true
 		}
 		i += batchSize
+	}
+	if written < expected {
+		return &ShortReadError{
+			Offset:   end + 1,
+			Expected: expected,
+			Got:      written,
+			PartSize: part.Size,
+			Thumb:    part.Thumb,
+		}
 	}
 	return nil
 }
@@ -2179,6 +2220,10 @@ func mediaLocation(msg *tg.Message, thumb string) (int, tg.InputFileLocationClas
 	}
 }
 
+// largestPhotoSize selects the highest-resolution Telegram photo size code.
+// Note: PhotoSizeProgressive.Sizes holds Telegram's scan-size estimate and can occasionally
+// exceed the exact byte length returned by upload.getFile; readRawRangeWith surfaces a
+// ShortReadError with ConfirmedSize so WebDAV reconciles the index entry in place.
 func largestPhotoSize(ph *tg.Photo) (string, int64) {
 	bestType := "x"
 	var bestSize int64
