@@ -232,7 +232,8 @@ func newDesktopHost(dataDir string, smallIcon, bigIcon uintptr, initialAppearanc
 		procSetFocus.Call(hwnd)
 	}
 
-	if initialAppearance.EffectiveBackdrop != "solid" {
+	setBG := initialAppearance.EffectiveBackdrop != "solid"
+	if setBG {
 		_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "0x00000000")
 	} else {
 		_ = os.Unsetenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR")
@@ -250,7 +251,12 @@ func newDesktopHost(dataDir string, smallIcon, bigIcon uintptr, initialAppearanc
 		h.pushWindowState()
 	}
 
-	if !ch.Embed(hwnd) {
+	embedded := ch.Embed(hwnd)
+	if setBG {
+		// Prevent WEBVIEW2_DEFAULT_BACKGROUND_COLOR from leaking into child rclone.exe processes.
+		_ = os.Unsetenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR")
+	}
+	if !embedded {
 		logFn("WebView2 Embed returned false")
 		setActiveHost(nil)
 		procDestroyWindow.Call(hwnd)

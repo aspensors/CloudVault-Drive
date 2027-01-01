@@ -190,7 +190,7 @@ func buildRcloneArgsAndEnv(mountArg, cacheDir, tmpDir, emptyConf string, opts Op
 		"--poll-interval=0",
 		"--timeout=2h",
 		"--contimeout=30s",
-		"--low-level-retries=5",
+		"--low-level-retries=3",
 		"--transfers=2",
 		"--cache-dir=" + cacheDir,
 		"--volname=" + label,
