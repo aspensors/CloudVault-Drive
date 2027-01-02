@@ -1,12 +1,12 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Lightweight Go client that mounts Telegram as a virtual drive with chunked AES-256-GCM encryption",
   "homepage": "https://github.com/aspensors/CloudVault-Drive",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/aspensors/CloudVault-Drive/releases/download/v1.1.0/CloudVault.exe",
-      "hash": "525c08df58ab3b908733af36d7d55f265e856bc7199a51d4409173f2325b37d7"
+      "url": "https://github.com/aspensors/CloudVault-Drive/releases/download/v1.2.0/CloudVault.exe",
+      "hash": "f997bf4f5ef820740d429f83e9995942c7e532edde5ca05c16f3331e25939fb7"
     }
   },
   "bin": "CloudVault.exe",
