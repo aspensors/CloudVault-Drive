@@ -2,6 +2,26 @@
 
 All notable changes to **CloudVault Drive** are documented in this file.
 
+## [v1.2.1](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.2.1) — 2027-01-02
+
+### Added
+- **Native standalone Linux GUI (`cloudvault-linux-{amd64,arm64}-gui`, `//go:build linux && gui`):** minimal pure CGo host directly against `gtk+-3.0` and `webkit2gtk-4.1` (zero new Go dependencies; CI checks `ldd` links `libwebkit2gtk-4.1.so.0` and never `4.0`). Windows, macOS, and headless Linux static builds remain `CGO_ENABLED=0`.
+  - Automatic headless fallback when `--no-tray` is set, both `DISPLAY` and `WAYLAND_DISPLAY` are empty, or `gtk_init_check` fails.
+  - NVIDIA/Wayland blank-window guard (`WEBKIT_DISABLE_DMABUF_RENDERER=1` when unset and `/dev/nvidia0` or `/proc/driver/nvidia/version` exists) plus `--software-gl` (`WEBKIT_DISABLE_COMPOSITING_MODE=1`).
+  - Window `1120×760` (min `880×580`), `Debug: false`, `g_set_prgname("cloudvault-drive")` matching `StartupWMClass=cloudvault-drive`, embedded `icon.png` via `GdkPixbufLoader`.
+  - `decide-policy` keeps only `http://127.0.0.1:<port>` and `about:blank` inside the WebView; external links open via `xdg-open` (strict `http`/`https` validation).
+- **Non-tray Quit button (`POST /api/quit`):** auth-protected endpoint and `hasTray` state flag show a subtle RU/EN Quit button in the sidebar footer when no system tray icon is active (headless, `--no-tray`, and Linux GUI without AppIndicator).
+- **Unix domain socket wakeup (`cmd/cloudvault/single_other.go`):** `<dataDir>/instance.sock` (`0600`, SHA-256 `os.TempDir()` fallback for paths > 96 bytes) accepts strictly `"show\n"`, raises the existing GUI window (or re-opens browser in headless mode), and cleans up on exit.
+- **CI / Release & Linux installer integration:**
+  - Added `Build Linux GUI (webkit2gtk-4.1)` (`ubuntu-24.04` `amd64` + `ubuntu-24.04-arm` `arm64`) with `ldd` verification and `bash -n install.sh` check to `ci.yml` and `release.yml`; included both `-gui` binaries in `checksums.txt` and `attest-build-provenance@v4`.
+  - `install.sh` checks/offers `webkit2gtk-4.1` (using `SIGPIPE`-safe `awk` on `ldconfig -p`), selects `-gui` when available (with static fallback), downloads verified `icon.png`, optionally links `~/.local/bin/cloudvault` (with `fish`/`bash`/`zsh` `PATH` tip) and creates `~/.local/share/applications/cloudvault-drive.desktop`, and reminds the user to restart if a running instance was stopped.
+  - `packaging/arch/PKGBUILD` adds `optdepends` for `webkit2gtk-4.1`, `gtk3`, and `xdg-utils`.
+- **Tests:** unit tests for `instance.sock` (`0600`, allowlist, long-path fallback), `--software-gl`, `shouldSkipFinalBackupLog`, `SetHasTray`, `OpenBrowserURL` error logging & scheme guard, and `POST /api/quit` auth.
+
+### Fixed
+- **Headless open error visibility:** `OpenAppWindow` and `OpenExternalURL` now log missing or failing `xdg-open` calls instead of silently discarding errors.
+- **Clean shutdown logging:** `Engine.Shutdown()` sets `shuttingDown` so a final `BackupNow` hitting `engine was closed` logs `Skipped final index backup (connection already closed)` instead of `Index backup failed`.
+
 ## [v1.2.0](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.2.0) — 2027-01-02
 
 ### Added

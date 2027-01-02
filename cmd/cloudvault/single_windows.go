@@ -35,6 +35,8 @@ const (
 	waitObject0      = 0x00000000
 )
 
+func setInstanceShowHandler(func()) {}
+
 func instanceKey(dataDir string) string {
 	norm := strings.TrimSpace(dataDir)
 	if norm != "" {

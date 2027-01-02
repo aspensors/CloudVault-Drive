@@ -6,17 +6,14 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
-    name: Build & Publish Release
+  build-static:
+    name: Build Static Binaries & Windows ZIP
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +29,7 @@ jobs:
       - name: Run unit tests
         run: go test -count=1 ./...
 
-      - name: Build release binaries and checksums
+      - name: Build static binaries, icon, and ZIP
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
             echo "Invalid release tag format: $RELEASE_TAG" >&2
@@ -49,7 +46,95 @@ jobs:
           ZIP_NAME="cloudvault-drive-${VERSION}-x64.zip"
           ZIP_NAME="$ZIP_NAME" python3 -c "import os, zipfile; zpath = os.path.join('dist', os.environ['ZIP_NAME']); zf = zipfile.ZipFile(zpath, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9); zf.write('dist/CloudVault.exe', arcname='cloudvault-drive.exe'); zf.close(); names = zipfile.ZipFile(zpath).namelist(); assert names == ['cloudvault-drive.exe'], names; print('ZIP verified:', zpath, names)" \
             || { echo "ZIP packaging failed" >&2; exit 1; }
-          (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-linux-arm64 cloudvault-darwin-arm64 cloudvault-darwin-amd64 "$ZIP_NAME" icon.png > checksums.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: static-assets
+          path: dist/*
+          if-no-files-found: error
+
+  build-linux-gui:
+    name: Build Linux GUI (webkit2gtk-4.1, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    env:
+      CGO_ENABLED: "1"
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install GTK3 and WebKit2GTK 4.1 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config
+
+      - name: Build and verify Linux GUI binary
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "Invalid release tag format: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          VERSION="${RELEASE_TAG#v}"
+          mkdir -p dist
+          OUT="dist/cloudvault-linux-${{ matrix.arch }}-gui"
+          go build -tags gui -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=${VERSION}" -o "$OUT" ./cmd/cloudvault
+          ldd "$OUT" | tee /tmp/ldd.txt
+          grep -q 'libwebkit2gtk-4\.1\.so\.0' /tmp/ldd.txt
+          if grep -q 'libwebkit2gtk-4\.0' /tmp/ldd.txt; then
+            echo "ERROR: unexpectedly linked against webkit2gtk-4.0" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-gui-${{ matrix.arch }}
+          path: dist/cloudvault-linux-${{ matrix.arch }}-gui
+          if-no-files-found: error
+
+  publish:
+    name: Attest & Publish Release
+    needs: [build-static, build-linux-gui]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify ZIP and generate checksums
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          ZIP_NAME="cloudvault-drive-${VERSION}-x64.zip"
+          ZIP_NAME="$ZIP_NAME" python3 -c "import os, zipfile; names = zipfile.ZipFile(os.path.join('dist', os.environ['ZIP_NAME'])).namelist(); assert names == ['cloudvault-drive.exe'], names; print('ZIP verified:', names)"
+          (cd dist && sha256sum \
+            CloudVault.exe \
+            cloudvault-linux-amd64 \
+            cloudvault-linux-amd64-gui \
+            cloudvault-linux-arm64 \
+            cloudvault-linux-arm64-gui \
+            cloudvault-darwin-arm64 \
+            cloudvault-darwin-amd64 \
+            "$ZIP_NAME" \
+            icon.png > checksums.txt)
           cat dist/checksums.txt
 
       - name: Attest build provenance
@@ -58,7 +143,9 @@ jobs:
           subject-path: |
             dist/CloudVault.exe
             dist/cloudvault-linux-amd64
+            dist/cloudvault-linux-amd64-gui
             dist/cloudvault-linux-arm64
+            dist/cloudvault-linux-arm64-gui
             dist/cloudvault-darwin-arm64
             dist/cloudvault-darwin-amd64
             dist/cloudvault-drive-*-x64.zip
@@ -72,7 +159,9 @@ jobs:
           ASSETS=(
             dist/CloudVault.exe
             dist/cloudvault-linux-amd64
+            dist/cloudvault-linux-amd64-gui
             dist/cloudvault-linux-arm64
+            dist/cloudvault-linux-arm64-gui
             dist/cloudvault-darwin-arm64
             dist/cloudvault-darwin-amd64
             "dist/${ZIP_NAME}"

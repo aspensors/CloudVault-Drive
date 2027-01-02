@@ -7,6 +7,11 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/aspensors/CloudVault-Drive"
 license=('MIT')
 depends=('fuse3' 'rclone')
+optdepends=(
+  'webkit2gtk-4.1: native standalone GUI window (cloudvault-linux-*-gui)'
+  'gtk3: native standalone GUI window'
+  'xdg-utils: browser fallback for headless mode'
+)
 provides=('cloudvault-drive')
 conflicts=('cloudvault-drive')
 source=("LICENSE-v${pkgver}::https://raw.githubusercontent.com/aspensors/CloudVault-Drive/v${pkgver}/LICENSE")

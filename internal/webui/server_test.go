@@ -3,11 +3,13 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"testing"
+	"time"
 
 	"cloudvault/internal/config"
 	"cloudvault/internal/engine"
@@ -194,5 +196,86 @@ func TestWebUIAddonModeHidesUpdates(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(updBody), `"available":false`) {
 		t.Fatalf("expected /api/update/check suppressed in addon mode, got status=%d body=%s", resp.StatusCode, updBody)
+	}
+}
+
+func TestOpenBrowserURLLogsErrorsAndValidatesScheme(t *testing.T) {
+	var logs []string
+	SetOpenLogFunc(func(s string) { logs = append(logs, s) })
+	defer SetOpenLogFunc(nil)
+
+	// Missing xdg-open must log instead of swallowing error silently.
+	openBrowserURLWith("linux",
+		func(string) (string, error) { return "", errors.New("not found") },
+		func(string, ...string) error { t.Fatal("startFn must not be called"); return nil },
+		"http://127.0.0.1:12345/?token=abc",
+	)
+	if len(logs) != 1 || !strings.Contains(logs[0], "xdg-open not found") {
+		t.Fatalf("expected missing xdg-open log, got %v", logs)
+	}
+
+	// Failing xdg-open must also log clearly.
+	logs = nil
+	openBrowserURLWith("linux",
+		func(string) (string, error) { return "/usr/bin/xdg-open", nil },
+		func(string, ...string) error { return errors.New("exit 3") },
+		"http://127.0.0.1:12345/?token=abc",
+	)
+	if len(logs) != 1 || !strings.Contains(logs[0], "Failed to launch xdg-open") {
+		t.Fatalf("expected failing xdg-open log, got %v", logs)
+	}
+
+	// Non-HTTP(S) external URLs must be rejected cleanly.
+	logs = nil
+	OpenExternalURL("file:///etc/passwd")
+	OpenExternalURL("javascript:alert(1)")
+	if len(logs) != 2 || !strings.Contains(logs[0], "Refused") || !strings.Contains(logs[1], "Refused") {
+		t.Fatalf("expected refused external URL logs, got %v", logs)
+	}
+}
+
+func TestQuitEndpointRequiresAuthAndClosesQuitCh(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{}
+	cfg.Defaults()
+	eng := engine.New(engine.Options{DataDir: dir, Config: cfg})
+	srv := New(eng)
+	launchURL, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	base := strings.Split(launchURL, "/?token=")[0]
+	unauth, err := http.Post(base+"/api/quit", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauth.Body.Close()
+	if unauth.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthenticated /api/quit, got %d", unauth.StatusCode)
+	}
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	if resp, err := client.Get(launchURL); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = resp.Body.Close()
+	}
+
+	resp, err := client.Post(base+"/api/quit", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated /api/quit, got %d", resp.StatusCode)
+	}
+
+	select {
+	case <-srv.QuitCh():
+	case <-time.After(time.Second):
+		t.Fatal("expected QuitCh to close after POST /api/quit")
 	}
 }

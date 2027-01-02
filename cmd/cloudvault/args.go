@@ -6,9 +6,10 @@ type cliOptions struct {
 	Hidden    bool
 	NoTray    bool
 	DataDir   string
-	Theme     string // "", "system", "light", "dark", "black"
-	Lang      string // "", "system", "en", "ru"
-	Uninstall bool
+	Theme      string // "", "system", "light", "dark", "black"
+	Lang       string // "", "system", "en", "ru"
+	Uninstall  bool
+	SoftwareGL bool
 }
 
 // parseArgs implements the rustyfiles add-on CLI contract:
@@ -43,6 +44,8 @@ func parseArgs(args []string) cliOptions {
 			opts.NoTray = true
 		case "uninstall":
 			opts.Uninstall = true
+		case "software-gl":
+			opts.SoftwareGL = true
 		case "data-dir":
 			if v := nextVal(); v != "" {
 				opts.DataDir = v
