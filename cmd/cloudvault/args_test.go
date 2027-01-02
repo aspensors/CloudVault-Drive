@@ -13,6 +13,7 @@ func TestParseArgsRustyfilesContract(t *testing.T) {
 		"--snip",
 		"stray-positional",
 		"--uninstall",
+		"--software-gl",
 	})
 	if opts.Theme != "black" {
 		t.Fatalf("expected theme=black, got %q", opts.Theme)
@@ -20,7 +21,7 @@ func TestParseArgsRustyfilesContract(t *testing.T) {
 	if opts.Lang != "ru" {
 		t.Fatalf("expected lang=ru, got %q", opts.Lang)
 	}
-	if !opts.Hidden || !opts.NoTray || !opts.Uninstall {
+	if !opts.Hidden || !opts.NoTray || !opts.Uninstall || !opts.SoftwareGL {
 		t.Fatalf("expected bool flags true, got %+v", opts)
 	}
 	if opts.DataDir != `C:\Temp\cv-test` {

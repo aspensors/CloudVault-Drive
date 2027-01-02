@@ -10,9 +10,12 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"cloudvault/internal/appearance"
@@ -28,18 +31,57 @@ const cookieName = "cv_session"
 
 // Server serves the embedded local Web UI and JSON/SSE API over 127.0.0.1 only.
 type Server struct {
-	engine  *engine.Engine
-	token   string
-	port    int
-	httpSrv *http.Server
+	engine   *engine.Engine
+	token    string
+	port     int
+	httpSrv  *http.Server
+	quitCh   chan struct{}
+	quitOnce sync.Once
+}
+
+var (
+	openLogMu sync.RWMutex
+	openLogFn func(string)
+)
+
+// SetOpenLogFunc sets an optional logger for OpenAppWindow / OpenExternalURL errors.
+func SetOpenLogFunc(fn func(string)) {
+	openLogMu.Lock()
+	openLogFn = fn
+	openLogMu.Unlock()
+}
+
+func logOpenMsg(msg string) {
+	openLogMu.RLock()
+	fn := openLogFn
+	openLogMu.RUnlock()
+	if fn != nil {
+		fn(msg)
+	}
+	fmt.Fprintln(os.Stderr, msg)
 }
 
 // New constructs a loopback Web UI server protected by a fresh random session token.
 func New(eng *engine.Engine) *Server {
+	if eng != nil {
+		SetOpenLogFunc(eng.Log)
+	}
 	return &Server{
 		engine: eng,
 		token:  config.RandomHex(24),
+		quitCh: make(chan struct{}),
 	}
+}
+
+// QuitCh is closed once when the UI requests a clean shutdown via POST /api/quit.
+func (s *Server) QuitCh() <-chan struct{} {
+	return s.quitCh
+}
+
+func (s *Server) requestQuit() {
+	s.quitOnce.Do(func() {
+		close(s.quitCh)
+	})
 }
 
 // Start binds to 127.0.0.1:0 and begins serving requests.
@@ -135,6 +177,13 @@ func (s *Server) Start() (string, error) {
 			return
 		}
 		writeOK(w, true)
+	}))
+	mux.HandleFunc("/api/quit", s.requirePOST(func(w http.ResponseWriter, _ *http.Request) {
+		writeOK(w, true)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.AfterFunc(80*time.Millisecond, s.requestQuit)
 	}))
 
 	// Action POST endpoints
@@ -694,12 +743,39 @@ func preflightURL(target string) (string, bool) {
 }
 
 func openBrowserURL(targetURL string) {
-	switch runtime.GOOS {
+	openBrowserURLWith(runtime.GOOS, exec.LookPath, func(bin string, args ...string) error {
+		return exec.Command(bin, args...).Start()
+	}, targetURL)
+}
+
+func openBrowserURLWith(goos string, lookPath func(string) (string, error), startFn func(string, ...string) error, targetURL string) {
+	switch goos {
 	case "windows":
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL).Start()
+		if err := startFn("rundll32", "url.dll,FileProtocolHandler", targetURL); err != nil {
+			logOpenMsg(fmt.Sprintf("Could not open browser window: %v — open manually: %s", err, targetURL))
+		}
 	case "darwin":
-		_ = exec.Command("open", targetURL).Start()
+		if err := startFn("open", targetURL); err != nil {
+			logOpenMsg(fmt.Sprintf("Could not open browser window via 'open': %v — open manually: %s", err, targetURL))
+		}
 	default:
-		_ = exec.Command("xdg-open", targetURL).Start()
+		p, err := lookPath("xdg-open")
+		if err != nil {
+			logOpenMsg(fmt.Sprintf("xdg-open not found — open CloudVault Drive manually at: %s", targetURL))
+			return
+		}
+		if err := startFn(p, targetURL); err != nil {
+			logOpenMsg(fmt.Sprintf("Failed to launch xdg-open (%v) — open CloudVault Drive manually at: %s", err, targetURL))
+		}
 	}
+}
+
+// OpenExternalURL validates that targetURL is http/https and opens it in the OS default browser.
+func OpenExternalURL(targetURL string) {
+	u, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		logOpenMsg(fmt.Sprintf("Refused to open non-HTTP(S) external URL: %q", targetURL))
+		return
+	}
+	openBrowserURL(u.String())
 }

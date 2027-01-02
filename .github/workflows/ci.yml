@@ -31,6 +31,14 @@ jobs:
       - name: Run unit tests
         run: go test -count=1 ./...
 
+      - name: Verify install.sh syntax (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash -n install.sh
+          test "$(head -c 2 install.sh)" = "#!"
+          ! grep -q $'\r' install.sh
+          test -x install.sh
+
   build:
     name: Cross-compile binaries
     runs-on: ubuntu-latest
@@ -54,3 +62,47 @@ jobs:
           GOOS=darwin  GOARCH=amd64 go build -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=ci" -o dist/cloudvault-darwin-amd64 ./cmd/cloudvault
           (cd dist && sha256sum CloudVault.exe cloudvault-linux-amd64 cloudvault-linux-arm64 cloudvault-darwin-arm64 cloudvault-darwin-amd64 > checksums.txt)
           cat dist/checksums.txt
+
+  linux-gui:
+    name: Build Linux GUI (webkit2gtk-4.1, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install GTK3 and WebKit2GTK 4.1 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config
+
+      - name: Vet and test gui build
+        run: |
+          go vet -tags gui ./cmd/cloudvault
+          go test -tags gui -count=1 ./cmd/cloudvault
+
+      - name: Build and verify libwebkit2gtk-4.1 linkage
+        run: |
+          mkdir -p dist
+          OUT="dist/cloudvault-linux-${{ matrix.arch }}-gui"
+          go build -tags gui -ldflags "-s -w -X cloudvault/internal/engine.AppVersion=ci" -o "$OUT" ./cmd/cloudvault
+          ls -lh "$OUT"
+          ldd "$OUT" | tee /tmp/ldd.txt
+          grep -q 'libwebkit2gtk-4\.1\.so\.0' /tmp/ldd.txt
+          if grep -q 'libwebkit2gtk-4\.0' /tmp/ldd.txt; then
+            echo "ERROR: unexpectedly linked against webkit2gtk-4.0" >&2
+            exit 1
+          fi

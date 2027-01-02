@@ -299,6 +299,12 @@ html[data-desktop="true"][data-backdrop="glass"] .app-shell {
   text-overflow: ellipsis;
 }
 
+.sidebar-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .pill-btn {
   align-self: flex-start;
   background: var(--rf-card-bg);
@@ -317,6 +323,10 @@ html[data-desktop="true"][data-backdrop="glass"] .app-shell {
 }
 .pill-btn:active {
   background: var(--rf-pressed);
+}
+.pill-danger:hover {
+  color: var(--rf-danger);
+  border-color: var(--rf-danger);
 }
 
 .workspace {

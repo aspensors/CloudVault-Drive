@@ -61,6 +61,7 @@
       opt_cache_dir: 'Папка кэша (пусто = по умолчанию)', save: 'Сохранить',
       clear_previews: 'Очистить кэш превью', open_data: 'Открыть папку данных',
       account_title: 'Аккаунт и обновления', check_update: 'Проверить обновления', logout: 'Выйти из аккаунта',
+      quit_app: 'Выход', quitting: 'Завершение работы...',
       logs_title: 'Журнал событий',
     },
     en: {
@@ -122,6 +123,7 @@
       opt_cache_dir: 'Cache folder (empty = default)', save: 'Save',
       clear_previews: 'Clear preview cache', open_data: 'Open data folder',
       account_title: 'Account & Updates', check_update: 'Check updates', logout: 'Sign out',
+      quit_app: 'Quit', quitting: 'Shutting down...',
       logs_title: 'Event Log',
     },
   };
@@ -466,6 +468,7 @@
 
     // Update banner (always suppressed in rustyfiles add-on mode)
     const isAddon = !!s.addonMode;
+    $('btnQuit').classList.toggle('hidden', !!s.hasTray);
     $('btnCheckUpdate').classList.toggle('hidden', isAddon);
     $('addonUpdateNote').classList.toggle('hidden', !isAddon);
     const hasUpd = !isAddon && s.update && s.update.available;
@@ -1116,6 +1119,10 @@
   $('btnUpdateOpen').addEventListener('click', () => post('/api/update/open'));
   $('btnUpdateSkip').addEventListener('click', () => state && state.update && post('/api/update/ignore', { version: state.update.version }));
   $('btnLogout').addEventListener('click', () => post('/api/auth/logout'));
+  $('btnQuit').addEventListener('click', async () => {
+    toast(t('quitting'));
+    await post('/api/quit');
+  });
 
   setupDesktopChrome();
   applyI18n();

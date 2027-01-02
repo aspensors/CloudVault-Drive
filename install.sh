@@ -84,13 +84,16 @@ confirm() {
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
+CV_GUI_ASSET=""
 case "$OS-$ARCH" in
   linux-x86_64|linux-amd64)
     CV_ASSET="cloudvault-linux-amd64"
+    CV_GUI_ASSET="cloudvault-linux-amd64-gui"
     RC_PATTERN="linux-amd64.zip"
     ;;
   linux-aarch64|linux-arm64)
     CV_ASSET="cloudvault-linux-arm64"
+    CV_GUI_ASSET="cloudvault-linux-arm64-gui"
     RC_PATTERN="linux-arm64.zip"
     ;;
   darwin-arm64|darwin-aarch64)
@@ -227,6 +230,33 @@ else
   fi
 fi
 
+# Bash 3.2-safe check for WebKit2GTK 4.1 runtime availability on Linux.
+has_webkit2gtk41() {
+  if need_cmd pkg-config && pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+    return 0
+  fi
+  if need_cmd ldconfig && ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1\.so'; then
+    return 0
+  fi
+  local lib
+  for lib in /usr/lib/libwebkit2gtk-4.1.so* /usr/lib64/libwebkit2gtk-4.1.so* /usr/lib/*/libwebkit2gtk-4.1.so*; do
+    if [ -e "$lib" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Validate Exec/Icon path before writing a .desktop entry (reject control chars and %).
+is_safe_desktop_path() {
+  python3 -c '
+import sys
+p = sys.argv[1]
+bad = any(ord(c) < 32 or c in "%\"\\\r\n" for c in p)
+sys.exit(1 if (not p or bad) else 0)
+' "$1"
+}
+
 # 2. Check / install / update CloudVault Drive
 echo ""
 echo "==> Checking CloudVault Drive release on GitHub"
@@ -234,36 +264,82 @@ CV_META="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.gith
 CV_TAG="$(printf '%s' "$CV_META" | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])")"
 CV_URL="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='$CV_ASSET']; print(a[0]['browser_download_url'] if a else '')")"
 CV_DIGEST="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='$CV_ASSET']; print(a[0].get('digest','') if a else '')")"
+CV_ICON_URL="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='icon.png']; print(a[0]['browser_download_url'] if a else '')")"
+CV_ICON_DIGEST="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='icon.png']; print(a[0].get('digest','') if a else '')")"
+
+SELECTED_ASSET="$CV_ASSET"
+SELECTED_URL="$CV_URL"
+SELECTED_DIGEST="$CV_DIGEST"
+SELECTED_VARIANT="static"
+
+if [ "$OS" = "linux" ] && [ -n "$CV_GUI_ASSET" ]; then
+  CV_GUI_URL="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='$CV_GUI_ASSET']; print(a[0]['browser_download_url'] if a else '')")"
+  CV_GUI_DIGEST="$(printf '%s' "$CV_META" | python3 -c "import sys,json; a=[x for x in json.load(sys.stdin)['assets'] if x['name']=='$CV_GUI_ASSET']; print(a[0].get('digest','') if a else '')")"
+  if [ -n "$CV_GUI_URL" ]; then
+    if ! has_webkit2gtk41; then
+      echo "  [INFO] webkit2gtk-4.1 not detected (needed for the native standalone Linux window)."
+      if need_cmd pacman && confirm "Install webkit2gtk-4.1 and gtk3 via sudo pacman -S --needed webkit2gtk-4.1 gtk3?"; then
+        sudo pacman -S --needed webkit2gtk-4.1 gtk3
+      elif need_cmd apt-get && confirm "Install libwebkit2gtk-4.1-0 via sudo apt-get install -y libwebkit2gtk-4.1-0?"; then
+        sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0
+      elif need_cmd dnf && confirm "Install webkit2gtk4.1 via sudo dnf install -y webkit2gtk4.1?"; then
+        sudo dnf install -y webkit2gtk4.1
+      fi
+    fi
+    if has_webkit2gtk41; then
+      SELECTED_ASSET="$CV_GUI_ASSET"
+      SELECTED_URL="$CV_GUI_URL"
+      SELECTED_DIGEST="$CV_GUI_DIGEST"
+      SELECTED_VARIANT="gui"
+      echo "  [GUI] Native webkit2gtk-4.1 build selected ($SELECTED_ASSET)."
+    else
+      echo "  [INFO] webkit2gtk-4.1 is unavailable — falling back to static browser/headless build ($CV_ASSET)."
+    fi
+  else
+    echo "  [INFO] $CV_GUI_ASSET is not in release $CV_TAG — falling back to static build ($CV_ASSET)."
+  fi
+fi
 
 CV_BIN="$INSTALL_DIR/cloudvault"
 VER_FILE="$INSTALL_DIR/.cloudvault-version"
+VAR_FILE="$INSTALL_DIR/.cloudvault-variant"
 LOCAL_VER=""
+LOCAL_VAR=""
 [ -f "$VER_FILE" ] && LOCAL_VER="$(head -n1 "$VER_FILE" | tr -d '[:space:]')"
+[ -f "$VAR_FILE" ] && LOCAL_VAR="$(head -n1 "$VAR_FILE" | tr -d '[:space:]')"
 
 NEED_CV=0
 if [ ! -x "$CV_BIN" ]; then
-  echo "  [INSTALL] cloudvault is not installed. Latest: $CV_TAG"
+  echo "  [INSTALL] cloudvault is not installed. Latest: $CV_TAG ($SELECTED_VARIANT)"
   [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
 elif [ -z "$LOCAL_VER" ] || ver_lt "$LOCAL_VER" "$CV_TAG"; then
-  echo "  [UPDATE] Auto-updating CloudVault Drive: ${LOCAL_VER:-unknown} -> $CV_TAG"
+  echo "  [UPDATE] Auto-updating CloudVault Drive: ${LOCAL_VER:-unknown} -> $CV_TAG ($SELECTED_VARIANT)"
+  [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
+elif [ "$LOCAL_VAR" != "$SELECTED_VARIANT" ] && [ "$SELECTED_VARIANT" = "gui" ]; then
+  echo "  [UPDATE] Upgrading static build to native GUI build ($SELECTED_ASSET, $CV_TAG)"
   [ "$CHECK_ONLY" -eq 0 ] && NEED_CV=1 || true
 else
-  echo "  [OK] CloudVault Drive is up to date ($LOCAL_VER)."
+  echo "  [OK] CloudVault Drive is up to date ($LOCAL_VER, ${LOCAL_VAR:-static})."
 fi
 
+STOPPED_RUNNING=0
 if [ "$NEED_CV" -eq 1 ]; then
   mkdir -p "$INSTALL_DIR"
   if command -v pkill >/dev/null 2>&1; then
+    if command -v pgrep >/dev/null 2>&1 && pgrep -x cloudvault >/dev/null 2>&1; then
+      STOPPED_RUNNING=1
+    fi
     pkill -x cloudvault 2>/dev/null || true
     sleep 0.5 || true
   fi
   TMP_BIN="$CV_BIN.download"
-  curl -fL "$CV_URL" -o "$TMP_BIN"
-  verify_sha256 "$TMP_BIN" "$CV_DIGEST" "$CV_ASSET" || exit 1
+  curl -fL "$SELECTED_URL" -o "$TMP_BIN"
+  verify_sha256 "$TMP_BIN" "$SELECTED_DIGEST" "$SELECTED_ASSET" || exit 1
   chmod +x "$TMP_BIN"
   mv "$TMP_BIN" "$CV_BIN"
   printf '%s\n' "$CV_TAG" > "$VER_FILE"
-  echo "  [DONE] Installed $CV_BIN ($CV_TAG)"
+  printf '%s\n' "$SELECTED_VARIANT" > "$VAR_FILE"
+  echo "  [DONE] Installed $CV_BIN ($CV_TAG, $SELECTED_VARIANT)"
 fi
 
 # 3. Check / install / update rclone
@@ -345,7 +421,7 @@ if [ -d "$INSTALL_DIR" ]; then
     for item in "$REAL_DIR"/*; do
       base="$(basename "$item")"
       case "$base" in
-        .|..|cloudvault|.cloudvault-version|.env|portable|CloudVault-data|deps|*.download|*.tmp|*.old|cloudvault~) ;;
+        .|..|cloudvault|.cloudvault-version|.cloudvault-variant|icon.png|.env|portable|CloudVault-data|deps|*.download|*.tmp|*.old|cloudvault~) ;;
         *) EXTRA_ITEMS+=("$item"); EXTRA_COUNT=$((EXTRA_COUNT + 1)) ;;
       esac
     done
@@ -395,10 +471,73 @@ if [ "$CHECK_ONLY" -eq 0 ]; then
   echo "  [OK] Cleanup finished ($REMOVED item(s) removed). Preserved .env, config, Telegram session & index."
 fi
 
+# 5. Optional Linux desktop integration (icon, ~/.local/bin symlink, .desktop entry)
+if [ "$OS" = "linux" ] && [ "$CHECK_ONLY" -eq 0 ]; then
+  if confirm "Create app menu shortcut (~/.local/share/applications/cloudvault-drive.desktop), icon, and ~/.local/bin/cloudvault symlink?"; then
+    ICON_PATH="$INSTALL_DIR/icon.png"
+    if [ -n "$CV_ICON_URL" ]; then
+      TMP_ICON="$ICON_PATH.download"
+      if curl -fL "$CV_ICON_URL" -o "$TMP_ICON"; then
+        if verify_sha256 "$TMP_ICON" "$CV_ICON_DIGEST" "icon.png"; then
+          mv "$TMP_ICON" "$ICON_PATH"
+          echo "  [OK] Downloaded $ICON_PATH"
+        else
+          rm -f -- "$TMP_ICON"
+        fi
+      else
+        rm -f -- "$TMP_ICON"
+      fi
+    fi
+    LOCAL_BIN="$HOME/.local/bin"
+    mkdir -p "$LOCAL_BIN"
+    ln -sf "$CV_BIN" "$LOCAL_BIN/cloudvault"
+    echo "  [OK] Linked $LOCAL_BIN/cloudvault -> $CV_BIN"
+    case ":${PATH:-}:" in
+      *":$LOCAL_BIN:"*) ;;
+      *)
+        echo "  [TIP] $LOCAL_BIN is not in PATH. Add it:"
+        echo "        fish: fish_add_path ~/.local/bin"
+        echo "        bash/zsh: export PATH=\"\$HOME/.local/bin:\$PATH\""
+        ;;
+    esac
+    if is_safe_desktop_path "$CV_BIN" && { [ ! -f "$ICON_PATH" ] || is_safe_desktop_path "$ICON_PATH"; }; then
+      APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+      mkdir -p "$APPS_DIR"
+      EXEC_LINE="$CV_BIN"
+      case "$EXEC_LINE" in
+        *" "*) EXEC_LINE="\"$EXEC_LINE\"" ;;
+      esac
+      DESKTOP_FILE="$APPS_DIR/cloudvault-drive.desktop"
+      {
+        printf '[Desktop Entry]\n'
+        printf 'Type=Application\n'
+        printf 'Name=CloudVault Drive\n'
+        printf 'Comment=Mount Telegram as a virtual drive\n'
+        printf 'Exec=%s\n' "$EXEC_LINE"
+        if [ -f "$ICON_PATH" ]; then
+          printf 'Icon=%s\n' "$ICON_PATH"
+        fi
+        printf 'Terminal=false\n'
+        printf 'Categories=Network;Utility;FileTransfer;\n'
+        printf 'StartupWMClass=cloudvault-drive\n'
+      } > "$DESKTOP_FILE"
+      echo "  [OK] Created $DESKTOP_FILE"
+      if need_cmd update-desktop-database; then
+        update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+      fi
+    else
+      echo "  [WARN] Skipped .desktop entry (install path contains unsupported characters such as % or newline)."
+    fi
+  fi
+fi
+
 echo ""
 echo "================================================="
-echo "  Binary: $CV_BIN"
+echo "  Binary: $CV_BIN ($SELECTED_VARIANT)"
 echo "  Data  : $DATA_DIR (preserved)"
 echo "  Run   : $CV_BIN"
+if [ "$STOPPED_RUNNING" -eq 1 ]; then
+  echo "  [NOTE] CloudVault Drive was stopped for update — please start it again."
+fi
 echo "  Next  : enter api_id/api_hash from https://my.telegram.org and sign in."
 echo "================================================="

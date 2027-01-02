@@ -12,9 +12,12 @@ import (
 	"cloudvault/internal/webui"
 )
 
+var optSoftwareGL bool
+
 func main() {
 	initDPIAwareness()
 	opts := parseArgs(os.Args[1:])
+	optSoftwareGL = opts.SoftwareGL
 
 	// Load optional local .env overrides (never hardcoded in source).
 	if exe, err := os.Executable(); err == nil {
@@ -79,11 +82,18 @@ func main() {
 	}
 
 	if opts.NoTray {
+		eng.SetHasTray(false)
+		setInstanceShowHandler(func() {
+			go webui.OpenAppWindow(launchURL)
+		})
 		if !opts.Hidden {
 			go webui.OpenAppWindow(launchURL)
 		}
 		fmt.Printf("CloudVault Drive running. Open: %s\n", launchURL)
-		<-sigCh
+		select {
+		case <-sigCh:
+		case <-ui.QuitCh():
+		}
 		shutdown()
 		return
 	}

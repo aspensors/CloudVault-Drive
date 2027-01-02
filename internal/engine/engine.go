@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -109,6 +110,7 @@ type State struct {
 	AutoMount          bool              `json:"autoMount"`
 	AutoStart          bool              `json:"autoStart"`
 	AutoStartSupported bool              `json:"autoStartSupported"`
+	HasTray            bool              `json:"hasTray"`
 	Language           string              `json:"language"`
 	Appearance         appearance.Resolved `json:"appearance"`
 	AddonMode          bool                `json:"addonMode"`
@@ -175,8 +177,10 @@ type Engine struct {
 	folders     *folders.Manager
 	thumbs      *thumbs.Manager
 	appearance  *appearance.Manager
-	addonMode   bool
-	onAppearCB  func(appearance.Resolved)
+	addonMode    bool
+	hasTray      bool
+	shuttingDown bool
+	onAppearCB   func(appearance.Resolved)
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
@@ -197,6 +201,7 @@ func New(opts Options) *Engine {
 		logFile:     opts.LogFile,
 		cfg:         cfg,
 		status:      "disconnected",
+		hasTray:     runtime.GOOS == "windows",
 		subs:        map[chan struct{}]struct{}{},
 		webdavToken: config.RandomHex(24),
 		basicUser:   "cv",
@@ -472,6 +477,7 @@ func (e *Engine) State() State {
 		AutoMount:          *e.cfg.AutoMount,
 		AutoStart:          e.cfg.AutoStart,
 		AutoStartSupported: autostartSupported(),
+		HasTray:            e.hasTray,
 		Language:           ap.Language,
 		Appearance:         ap,
 		AddonMode:          e.addonMode,
@@ -1074,6 +1080,27 @@ func (e *Engine) scheduleBackup() {
 	e.mu.Unlock()
 }
 
+// SetHasTray tells the UI whether a native system tray icon is active.
+// When false (e.g. --no-tray, headless, or Linux GUI without AppIndicator), the UI shows a Quit button.
+func (e *Engine) SetHasTray(v bool) {
+	e.mu.Lock()
+	e.hasTray = v
+	e.mu.Unlock()
+}
+
+func shouldSkipFinalBackupLog(shuttingDown bool, err error) bool {
+	if !shuttingDown || err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "engine was closed") ||
+		strings.Contains(msg, "client is closed") ||
+		strings.Contains(msg, "connection closed")
+}
+
 // BackupNow encrypts (if vault active) and uploads the index snapshot to Telegram.
 func (e *Engine) BackupNow(ctx context.Context) error {
 	e.mu.Lock()
@@ -1127,7 +1154,14 @@ func (e *Engine) BackupNow(ctx context.Context) error {
 	}
 	newID, err := c.BackupIndex(ctx, payload, snap.Rev)
 	if err != nil {
-		e.Log("Index backup failed: " + err.Error())
+		e.mu.Lock()
+		closing := e.shuttingDown
+		e.mu.Unlock()
+		if shouldSkipFinalBackupLog(closing, err) {
+			e.Log("Skipped final index backup (connection already closed)")
+		} else {
+			e.Log("Index backup failed: " + err.Error())
+		}
 		return err
 	}
 	e.mu.Lock()
@@ -2369,6 +2403,9 @@ func (e *Engine) Logout() error {
 
 // Shutdown cleanly stops timers, thumbnails, mount, index backups, WebDAV, and Telegram client.
 func (e *Engine) Shutdown() {
+	e.mu.Lock()
+	e.shuttingDown = true
+	e.mu.Unlock()
 	if e.appearance != nil {
 		e.appearance.Stop()
 	}
