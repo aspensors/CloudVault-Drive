@@ -235,7 +235,7 @@ has_webkit2gtk41() {
   if need_cmd pkg-config && pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
     return 0
   fi
-  if need_cmd ldconfig && ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1\.so'; then
+  if need_cmd ldconfig && ldconfig -p 2>/dev/null | awk '/libwebkit2gtk-4\.1\.so/{f=1} END{exit !f}'; then
     return 0
   fi
   local lib

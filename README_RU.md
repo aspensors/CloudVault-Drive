@@ -8,7 +8,7 @@
 
 Лёгкий кроссплатформенный (Windows / macOS / Linux) клиент на **Go** (`gotd/td` + `rclone` + WinFsp/FUSE), превращающий аккаунт Telegram в виртуальный диск без лимита на размер файла и с полным шифрованием данных и индекса.
 
-Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным безрамочным окном **WebView2** (**Per-Monitor DPI V2**, живые DWM-материалы **Mica / Acrylic**) на Windows, системным треем, боковой раскладкой и темами в стиле `rustyfiles` (`look.json` v1 / `theme.toml`) и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.2.0**).
+Написан с нуля (чистый Go, без Electron; `CGO_ENABLED=0` для статических сборок) — единый бинарник **~14 МБ** с нативным безрамочным окном **WebView2** (**Per-Monitor DPI V2**, живые DWM-материалы **Mica / Acrylic**) на Windows, нативным окном **Linux (`webkit2gtk-4.1`)** (`cloudvault-linux-{amd64,arm64}-gui`), треем / кнопкой `Выход` (non-tray), пробуждением через `instance.sock`, боковой раскладкой и темами в стиле `rustyfiles` (`look.json` v1 / `theme.toml`) и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.2.1**).
 
 > **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Контракт оформления (`look.json` v1 / `theme.toml`) и токены боковой панели ориентированы на публичную документацию [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT). Не аффилирован с Telegram, Xerife Tech, dimzfrantic или gelenmedya. См. [NOTICE](NOTICE).
 
@@ -83,7 +83,7 @@ bash install.sh --check-only
 bash install.sh --dir "$HOME/Apps/cloudvault"
 ```
 
-По умолчанию устанавливается в `~/.local/share/cloudvault-drive/` (`cloudvault` и `deps/rclone`). Повторный запуск **той же самой команды** автоматически обновляет `cloudvault` и удаляет всё лишнее (ключи `.env`, сессия Telegram, настройки и индекс сохраняются).
+По умолчанию устанавливается в `~/.local/share/cloudvault-drive/` (`cloudvault`, опционально `icon.png` и `deps/rclone`). На Linux `install.sh` проверяет (или предлагает установить) `webkit2gtk-4.1` и выбирает нативную сборку `cloudvault-linux-{amd64,arm64}-gui` (с fallback на статическую), а также предлагает создать симлинк `~/.local/bin/cloudvault` и ярлык `~/.local/share/applications/cloudvault-drive.desktop`. При пустом окне на проблемных GPU-драйверах доступен флаг `--software-gl`. Повторный запуск **той же самой команды** автоматически обновляет `cloudvault` и удаляет всё лишнее (ключи `.env`, сессия Telegram, настройки и индекс сохраняются).
 
 ### Установка через пакетные менеджеры и проверка подлинности (без `irm | iex`)
 
@@ -104,8 +104,8 @@ bash install.sh --dir "$HOME/Apps/cloudvault"
 ### Шаг 1. Скачайте CloudVault Drive
 Перейдите в [Releases → latest](https://github.com/aspensors/CloudVault-Drive/releases/latest) и скачайте файл для вашей системы (при наличии сверьте SHA-256 с `checksums.txt`):
 - **Windows (64-bit):** `CloudVault.exe` *(либо `cloudvault-drive-<version>-x64.zip` с `cloudvault-drive.exe` прямо в корне архива для хостов add-on + `icon.png` 256×256)*
-- **Linux (x86_64):** `cloudvault-linux-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
-- **Linux (ARM64):** `cloudvault-linux-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
+- **Linux (x86_64):** `cloudvault-linux-amd64-gui` *(нативное окно `webkit2gtk-4.1`)* либо `cloudvault-linux-amd64` *(статический `CGO_ENABLED=0` headless/браузер)* — переименуйте в `cloudvault` и выполните `chmod +x cloudvault`
+- **Linux (ARM64):** `cloudvault-linux-arm64-gui` *(нативное окно `webkit2gtk-4.1`)* либо `cloudvault-linux-arm64` *(статический `CGO_ENABLED=0` headless/браузер)* — переименуйте в `cloudvault` и выполните `chmod +x cloudvault`
 - **macOS (Apple Silicon):** `cloudvault-darwin-arm64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
 - **macOS (Intel):** `cloudvault-darwin-amd64` *(переименуйте в `cloudvault` и выполните `chmod +x cloudvault`)*
 
