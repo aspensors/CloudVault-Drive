@@ -2732,8 +2732,8 @@ func extractForwardedIDs(upd tg.UpdatesClass, rnd []int64) []int {
 		}
 		return out
 	}
-	if len(seq) == len(rnd) {
-		copy(out, seq)
+	if len(rnd) == 1 && len(seq) == 1 {
+		out[0] = seq[0]
 	}
 	return out
 }

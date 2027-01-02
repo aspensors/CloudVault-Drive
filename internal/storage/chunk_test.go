@@ -453,4 +453,17 @@ func TestExtractForwardedIDsMatchesRandomID(t *testing.T) {
 	if gotPartial[0] != 0 || gotPartial[1] != 0 || gotPartial[2] != 30 {
 		t.Fatalf("unexpected partial mapping: %v", gotPartial)
 	}
+
+	// Multi-item batch with zero UpdateMessageID entries must NOT use positional seq fallback.
+	noMsgID := &tg.Updates{
+		Updates: []tg.UpdateClass{
+			&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 30}},
+			&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 20}},
+			&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 10}},
+		},
+	}
+	gotNone := extractForwardedIDs(noMsgID, rnd)
+	if gotNone[0] != 0 || gotNone[1] != 0 || gotNone[2] != 0 {
+		t.Fatalf("multi-item batch without UpdateMessageID must return zeros, got %v", gotNone)
+	}
 }
