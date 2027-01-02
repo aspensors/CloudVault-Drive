@@ -7,6 +7,27 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="titlebar" class="titlebar hidden" role="banner">
+    <div id="resizeTopLeft" class="resize-corner resize-nw" aria-hidden="true"></div>
+    <div id="resizeTop" class="resize-edge-n" aria-hidden="true"></div>
+    <div id="resizeTopRight" class="resize-corner resize-ne" aria-hidden="true"></div>
+    <div id="titlebarDrag" class="titlebar-drag">
+      <span class="titlebar-logo" aria-hidden="true">CV</span>
+      <span class="titlebar-title">CloudVault Drive</span>
+    </div>
+    <div class="win-controls">
+      <button id="btnWinMin" class="win-btn" type="button" aria-label="Minimize">
+        <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1 5h8"/></svg>
+      </button>
+      <button id="btnWinMax" class="win-btn" type="button" aria-label="Maximize">
+        <svg id="icoMax" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7"/></svg>
+        <svg id="icoRestore" class="hidden" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M3 3V1.5h5.5V7H7"/><rect x="1.5" y="3" width="5.5" height="5.5"/></svg>
+      </button>
+      <button id="btnWinClose" class="win-btn win-close" type="button" aria-label="Close">
+        <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>
+      </button>
+    </div>
+  </div>
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">

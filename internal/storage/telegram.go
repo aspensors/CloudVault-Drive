@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -34,12 +35,17 @@ const (
 	ChannelMark      = "#cloudvault-v1"
 	FolderMark       = "#cloudvault-folder"
 	IndexFileName    = "cloudvault-index.bin"
-	readChunkSize    = 1024 * 1024      // 1 MiB (max aligned UploadGetFile limit)
-	readParallel     = 4
-	upPartSize       = 512 * 1024       // 512 KiB (max Telegram upload part)
-	upBigThreshold   = 10 * 1024 * 1024 // > 10 MiB uses SaveBigFilePart
-	upParallel       = 6
-	maxFileDCEntries = 4096
+	readChunkSize       = 1024 * 1024      // 1 MiB (max aligned UploadGetFile limit)
+	readParallel        = 4
+	upPartSize          = 512 * 1024       // 512 KiB (max Telegram upload part)
+	upBigThreshold      = 10 * 1024 * 1024 // > 10 MiB uses SaveBigFilePart
+	upParallel          = 6
+	maxFileDCEntries    = 4096
+	getFileReqTimeout   = 18 * time.Second
+	maxFGFloodWait      = 5 * time.Second
+	maxTotalFGFloodWait = 15 * time.Second
+	maxConcurrentGF     = 6
+	maxPrefetchWorkers  = 1
 )
 
 var (
@@ -109,18 +115,32 @@ type prefetchTask struct {
 	key    string
 }
 
+type dcFlight struct {
+	done chan struct{}
+	inv  tg.Invoker
+	err  error
+}
+
+type chunkFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
 // TelegramClient implements storage.Backend using gotd/td MTProto.
 type TelegramClient struct {
-	apiID   int
-	apiHash string
-	sess    *memSessionStorage
-	disp    tg.UpdateDispatcher
-	client  *telegram.Client
+	apiID    int
+	apiHash  string
+	sess     *memSessionStorage
+	disp     tg.UpdateDispatcher
+	client   *telegram.Client
 	previews *cache.PreviewCache
-	logFn   func(string)
+	logFn    func(string)
 
+	runCtx    context.Context
 	cancelRun context.CancelFunc
 	runDone   chan struct{}
+	fgActive  atomic.Int64
 
 	mu         sync.Mutex
 	ready      bool
@@ -131,10 +151,21 @@ type TelegramClient struct {
 	masterKey  []byte
 	phoneLogin *phoneState
 
-	// DC invokers cached lazily for cross-DC media downloads.
-	dcMu      sync.Mutex
-	dcClients map[int]tg.Invoker
-	fileDCs   map[string]int
+	// DC invokers cached lazily for cross-DC media downloads (single-flight per dcID).
+	dcMu       sync.Mutex
+	dcClients  map[int]tg.Invoker
+	dcInflight map[int]*dcFlight
+	dcCreateFn func(ctx context.Context, dcID int) (tg.Invoker, error)
+	fileDCs    map[string]int
+
+	// Per-(previewKey, offset) single-flight shared by live reads and Prefetch.
+	chunkMu       sync.Mutex
+	chunkInflight map[string]*chunkFlight
+	chunkFetchFn  func(ctx context.Context, part index.PartRef, offset int64, isPrefetch bool) ([]byte, error)
+	getFileSem    chan struct{}
+
+	// Optional hook invoked when Prefetch observes a smaller confirmed JPEG EOF.
+	onPhotoSizeReconcile func(part index.PartRef, newSize int64)
 
 	// Dialog list cache + single-flight guard to avoid Telegram FLOOD_WAIT bursts.
 	dialogsMu       sync.Mutex
@@ -173,19 +204,30 @@ func NewTelegramClient(apiID int, apiHash, sessionB64 string, previews *cache.Pr
 		},
 	})
 	return &TelegramClient{
-		apiID:     apiID,
-		apiHash:   apiHash,
-		sess:      sess,
-		disp:      disp,
-		client:    client,
-		previews:  previews,
-		logFn:     logFn,
-		msgCache:  map[string]cachedMsg{},
-		peRegions: map[string]map[int64]struct{}{},
-		dcClients: map[int]tg.Invoker{},
-		fileDCs:   map[string]int{},
-		prefSeen:  map[string]struct{}{},
+		apiID:         apiID,
+		apiHash:       apiHash,
+		sess:          sess,
+		disp:          disp,
+		client:        client,
+		previews:      previews,
+		logFn:         logFn,
+		msgCache:      map[string]cachedMsg{},
+		peRegions:     map[string]map[int64]struct{}{},
+		dcClients:     map[int]tg.Invoker{},
+		dcInflight:    map[int]*dcFlight{},
+		fileDCs:       map[string]int{},
+		chunkInflight: map[string]*chunkFlight{},
+		getFileSem:    make(chan struct{}, maxConcurrentGF),
+		prefSeen:      map[string]struct{}{},
 	}
+}
+
+// SetOnPhotoSizeReconcile registers a callback fired when background Prefetch confirms
+// a smaller real JPEG EOF size so PROPFIND matches before a client opens the file.
+func (t *TelegramClient) SetOnPhotoSizeReconcile(fn func(part index.PartRef, newSize int64)) {
+	t.mu.Lock()
+	t.onPhotoSizeReconcile = fn
+	t.mu.Unlock()
 }
 
 // Connect starts the gotd/td connection loop in the background and blocks until connected or err.
@@ -202,6 +244,7 @@ func (t *TelegramClient) Connect(ctx context.Context) error {
 	readyCh := make(chan error, 1)
 
 	t.mu.Lock()
+	t.runCtx = runCtx
 	t.cancelRun = cancel
 	t.runDone = done
 	t.mu.Unlock()
@@ -244,10 +287,14 @@ func (t *TelegramClient) Disconnect() {
 	t.mu.Lock()
 	cancel := t.cancelRun
 	done := t.runDone
+	t.runCtx = nil
 	t.cancelRun = nil
 	t.runDone = nil
 	t.ready = false
 	t.mu.Unlock()
+	t.dcMu.Lock()
+	t.dcClients = map[int]tg.Invoker{}
+	t.dcMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -873,6 +920,8 @@ func (t *TelegramClient) ReadRange(ctx context.Context, part index.PartRef, star
 	if end < start {
 		return nil
 	}
+	t.fgActive.Add(1)
+	defer t.fgActive.Add(-1)
 	if part.Crypto == nil {
 		return t.readRawRange(ctx, part, start, end, fn)
 	}
@@ -953,6 +1002,16 @@ func (t *TelegramClient) ReadRange(ctx context.Context, part index.PartRef, star
 }
 
 func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, start, end int64, fn func(chunk []byte) error) error {
+	return readRawRangeWith(ctx, part, start, end, t.fetchCachedChunk, fn)
+}
+
+func readRawRangeWith(
+	ctx context.Context,
+	part index.PartRef,
+	start, end int64,
+	fetchFn func(ctx context.Context, part index.PartRef, offset int64) ([]byte, error),
+	fn func(chunk []byte) error,
+) error {
 	if end < start {
 		return nil
 	}
@@ -965,6 +1024,9 @@ func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, s
 		data []byte
 		err  error
 	}
+	expected := end - start + 1
+	var written int64
+	prevChunkFull := false
 	// Ramp from 1 to readParallel after the first chunk so Explorer icon bursts stay snappy.
 	i := 0
 	for i < len(offsets) {
@@ -982,7 +1044,7 @@ func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, s
 			wg.Add(1)
 			go func(idx int, offset int64) {
 				defer wg.Done()
-				b, err := t.fetchCachedChunk(ctx, part, offset)
+				b, err := fetchFn(ctx, part, offset)
 				results[idx] = chunkRes{data: b, err: err}
 			}(bi, off)
 		}
@@ -1004,12 +1066,40 @@ func (t *TelegramClient) readRawRange(ctx context.Context, part index.PartRef, s
 				if err := fn(r.data[s:e]); err != nil {
 					return err
 				}
+				written += e - s
 			}
 			if int64(len(r.data)) < readChunkSize {
-				return nil // EOF
+				if written < expected {
+					var confirmed int64
+					if len(r.data) > 0 {
+						confirmed = o + int64(len(r.data))
+					} else if o > 0 && prevChunkFull {
+						confirmed = o
+					}
+					return &ShortReadError{
+						Offset:        o + int64(len(r.data)),
+						ConfirmedSize: confirmed,
+						Expected:      expected,
+						Got:           written,
+						PartSize:      part.Size,
+						Thumb:         part.Thumb,
+						EOF:           true,
+					}
+				}
+				return nil
 			}
+			prevChunkFull = true
 		}
 		i += batchSize
+	}
+	if written < expected {
+		return &ShortReadError{
+			Offset:   end + 1,
+			Expected: expected,
+			Got:      written,
+			PartSize: part.Size,
+			Thumb:    part.Thumb,
+		}
 	}
 	return nil
 }
@@ -1107,31 +1197,142 @@ func isCompleteChunk(offset int64, gotLen int, wireSize int64) bool {
 	return false
 }
 
+func isCompleteJPEG(b []byte) bool {
+	return len(b) >= 4 && b[0] == 0xFF && b[1] == 0xD8 && b[len(b)-2] == 0xFF && b[len(b)-1] == 0xD9
+}
+
+func isConfirmedShortJPEG(part index.PartRef, offset int64, data []byte, wireSize int64) bool {
+	return offset == 0 &&
+		part.Crypto == nil &&
+		part.Thumb != "" &&
+		int64(len(data)) > 0 &&
+		int64(len(data)) < readChunkSize &&
+		(wireSize <= 0 || int64(len(data)) < wireSize) &&
+		isCompleteJPEG(data)
+}
+
+func floodWaitAction(d, totalWait time.Duration, _ bool) bool {
+	if d > maxFGFloodWait {
+		return false
+	}
+	if totalWait+d > maxTotalFGFloodWait {
+		return false
+	}
+	return true
+}
+
 func (t *TelegramClient) fetchCachedChunk(ctx context.Context, part index.PartRef, offset int64) ([]byte, error) {
+	return t.fetchCachedChunkMode(ctx, part, offset, false)
+}
+
+func (t *TelegramClient) fetchCachedChunkMode(ctx context.Context, part index.PartRef, offset int64, isPrefetch bool) ([]byte, error) {
 	pk := t.previewKey(part)
 	wireSize := partWireSize(part)
-	if t.previews != nil && t.previews.Enabled() {
-		if cached := t.previews.Get(pk, offset); len(cached) > 0 && isCompleteChunk(offset, len(cached), wireSize) {
-			if offset == 0 && part.Crypto == nil {
-				t.notePERegion(part, cached)
+	flightKey := fmt.Sprintf("%s@%d", pk, offset)
+	retried := false
+
+	for {
+		if t.previews != nil && t.previews.Enabled() {
+			if cached := t.previews.Get(pk, offset); len(cached) > 0 && (isCompleteChunk(offset, len(cached), wireSize) || isConfirmedShortJPEG(part, offset, cached, wireSize)) {
+				if offset == 0 && part.Crypto == nil {
+					t.notePERegion(part, cached)
+				}
+				return cached, nil
 			}
-			return cached, nil
 		}
+
+		t.chunkMu.Lock()
+		if fl, ok := t.chunkInflight[flightKey]; ok {
+			t.chunkMu.Unlock()
+			select {
+			case <-fl.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil && !retried {
+				retried = true
+				continue
+			}
+			return fl.data, fl.err
+		}
+		fl := &chunkFlight{done: make(chan struct{})}
+		if t.chunkInflight == nil {
+			t.chunkInflight = map[string]*chunkFlight{}
+		}
+		t.chunkInflight[flightKey] = fl
+		fetchFn := t.chunkFetchFn
+		t.chunkMu.Unlock()
+
+		var data []byte
+		var err error
+		func() {
+			defer func() {
+				fl.data = data
+				fl.err = err
+				t.chunkMu.Lock()
+				delete(t.chunkInflight, flightKey)
+				close(fl.done)
+				t.chunkMu.Unlock()
+			}()
+			if fetchFn != nil {
+				data, err = fetchFn(ctx, part, offset, isPrefetch)
+			} else {
+				data, err = t.getChunkMode(ctx, part, offset, isPrefetch)
+			}
+			if err != nil {
+				return
+			}
+			if offset == 0 && part.Crypto == nil && t.previews != nil {
+				t.notePERegion(part, data)
+			}
+			shortJPEG := isConfirmedShortJPEG(part, offset, data, wireSize)
+			if t.isCacheable(part, offset) && (isCompleteChunk(offset, len(data), wireSize) || shortJPEG) {
+				if shortJPEG {
+					t.previews.Put(pk, offset, data)
+				} else {
+					go t.previews.Put(pk, offset, data)
+				}
+			}
+		}()
+		return data, err
 	}
-	data, err := t.getChunk(ctx, part, offset)
-	if err != nil {
-		return nil, err
+}
+
+func (t *TelegramClient) acquireGetFile(ctx context.Context) error {
+	if t.getFileSem == nil {
+		return nil
 	}
-	if offset == 0 && part.Crypto == nil && t.previews != nil {
-		t.notePERegion(part, data)
+	select {
+	case t.getFileSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	if t.isCacheable(part, offset) && isCompleteChunk(offset, len(data), wireSize) {
-		go t.previews.Put(pk, offset, data)
+}
+
+func (t *TelegramClient) releaseGetFile() {
+	if t.getFileSem == nil {
+		return
 	}
-	return data, nil
+	<-t.getFileSem
+}
+
+func (t *TelegramClient) evictDCInvoker(dcID int, bad tg.Invoker) {
+	if dcID <= 0 || bad == nil {
+		return
+	}
+	t.dcMu.Lock()
+	if cur, ok := t.dcClients[dcID]; ok && cur == bad {
+		delete(t.dcClients, dcID)
+	}
+	t.dcMu.Unlock()
 }
 
 func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offset int64) ([]byte, error) {
+	return t.getChunkMode(ctx, part, offset, false)
+}
+
+func (t *TelegramClient) getChunkMode(ctx context.Context, part index.PartRef, offset int64, isPrefetch bool) ([]byte, error) {
 	pk := t.previewKey(part)
 	wireSize := partWireSize(part)
 	refresh := false
@@ -1139,8 +1340,18 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 	dcID := t.fileDCs[pk]
 	t.dcMu.Unlock()
 
+	const maxAttempts = 3
+	const maxRefreshes = 2
+	const maxMigrates = 2
+	var refreshes, migrates int
+	var totalFloodWait time.Duration
 	var buf []byte
-	for attempt := 0; attempt < 8; attempt++ {
+	var lastErr error
+
+	for attempt := 0; attempt < maxAttempts; {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		curOff := offset + int64(len(buf))
 		rem := int64(readChunkSize - len(buf))
 		if rem <= 0 {
@@ -1150,7 +1361,9 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 		if limit == 0 {
 			return buf, nil
 		}
-		msg, err := t.fetchMessage(ctx, part, refresh)
+		msgCtx, msgCancel := context.WithTimeout(ctx, getFileReqTimeout)
+		msg, err := t.fetchMessage(msgCtx, part, refresh)
+		msgCancel()
 		if err != nil {
 			return nil, err
 		}
@@ -1160,16 +1373,39 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 			return nil, err
 		}
 		rawClient := t.client.API()
+		var usedDCInv tg.Invoker
 		if dcID > 0 {
-			if dcInv, derr := t.dcInvoker(ctx, dcID); derr == nil {
-				rawClient = tg.NewClient(dcInv)
+			dcInv, derr := t.dcInvoker(ctx, dcID)
+			if derr != nil {
+				lastErr = derr
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				attempt++
+				if attempt < maxAttempts {
+					select {
+					case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+						continue
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return nil, derr
 			}
+			usedDCInv = dcInv
+			rawClient = tg.NewClient(dcInv)
 		}
-		res, err := rawClient.UploadGetFile(ctx, &tg.UploadGetFileRequest{
+		if err := t.acquireGetFile(ctx); err != nil {
+			return nil, err
+		}
+		reqCtx, reqCancel := context.WithTimeout(ctx, getFileReqTimeout)
+		res, err := rawClient.UploadGetFile(reqCtx, &tg.UploadGetFileRequest{
 			Location: loc,
 			Offset:   curOff,
 			Limit:    limit,
 		})
+		reqCancel()
+		t.releaseGetFile()
 		if err == nil {
 			f, ok := res.(*tg.UploadFile)
 			if !ok {
@@ -1186,15 +1422,18 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 			attempt = 0
 			continue
 		}
+		lastErr = err
 		if errors.Is(err, ErrNotFound) {
 			return nil, err
 		}
 		em := err.Error()
-		if strings.Contains(em, "FILE_REFERENCE") {
+		if strings.Contains(em, "FILE_REFERENCE") && refreshes < maxRefreshes {
+			refreshes++
 			refresh = true
 			continue
 		}
-		if mig, ok := tgerr.AsType(err, "FILE_MIGRATE"); ok {
+		if mig, ok := tgerr.AsType(err, "FILE_MIGRATE"); ok && migrates < maxMigrates {
+			migrates++
 			dcID = mig.Argument
 			t.dcMu.Lock()
 			if len(t.fileDCs) >= maxFileDCEntries {
@@ -1205,41 +1444,111 @@ func (t *TelegramClient) getChunk(ctx context.Context, part index.PartRef, offse
 			continue
 		}
 		if d, ok := tgerr.AsFloodWait(err); ok {
-			if d > 30*time.Second {
-				d = 30 * time.Second
+			if !floodWaitAction(d, totalFloodWait, isPrefetch) {
+				t.logFn(fmt.Sprintf("Fail-fast on FLOOD_WAIT %s (waited=%s, prefetch=%v, msg=%d, offset=%d)", d.Round(time.Second), totalFloodWait.Round(time.Second), isPrefetch, part.MsgID, offset))
+				return nil, FormatError(err)
 			}
 			select {
 			case <-time.After(d):
+				totalFloodWait += d
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
-		if attempt < 7 {
+		var rpcErr *tgerr.Error
+		if usedDCInv != nil && !errors.As(err, &rpcErr) && ctx.Err() == nil {
+			t.logFn(fmt.Sprintf("DC %d transport error (evicting cached invoker): %v", dcID, err))
+			t.evictDCInvoker(dcID, usedDCInv)
+		}
+		attempt++
+		if attempt < maxAttempts {
 			select {
-			case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
 		return nil, err
+	}
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	return nil, fmt.Errorf("failed to download chunk at offset %d", offset)
 }
 
 func (t *TelegramClient) dcInvoker(ctx context.Context, dcID int) (tg.Invoker, error) {
 	t.dcMu.Lock()
-	defer t.dcMu.Unlock()
-	if inv, ok := t.dcClients[dcID]; ok {
+	if inv, ok := t.dcClients[dcID]; ok && inv != nil {
+		t.dcMu.Unlock()
 		return inv, nil
 	}
-	inv, err := t.client.DC(ctx, dcID, 2)
-	if err != nil {
-		return nil, err
+	fl := t.dcInflight[dcID]
+	if fl == nil {
+		fl = &dcFlight{done: make(chan struct{})}
+		if t.dcInflight == nil {
+			t.dcInflight = map[int]*dcFlight{}
+		}
+		t.dcInflight[dcID] = fl
+		createFn := t.dcCreateFn
+		t.dcMu.Unlock()
+
+		t.mu.Lock()
+		baseCtx := t.runCtx
+		t.mu.Unlock()
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		go func() {
+			dcCtx, cancel := context.WithTimeout(baseCtx, 20*time.Second)
+			defer cancel()
+			var inv tg.Invoker
+			var err error
+			defer func() {
+				fl.inv = inv
+				fl.err = err
+				t.dcMu.Lock()
+				if err == nil && inv != nil {
+					if t.dcClients == nil {
+						t.dcClients = map[int]tg.Invoker{}
+					}
+					t.dcClients[dcID] = inv
+				} else {
+					delete(t.dcClients, dcID)
+				}
+				delete(t.dcInflight, dcID)
+				close(fl.done)
+				t.dcMu.Unlock()
+			}()
+			if createFn != nil {
+				inv, err = createFn(dcCtx, dcID)
+			} else {
+				inv, err = t.client.DC(dcCtx, dcID, 2)
+			}
+			if err == nil && inv == nil {
+				err = fmt.Errorf("DC %d returned nil invoker", dcID)
+			}
+			if err != nil {
+				t.logFn(fmt.Sprintf("DC %d connect failed: %v", dcID, err))
+			}
+		}()
+	} else {
+		t.dcMu.Unlock()
 	}
-	t.dcClients[dcID] = inv
-	return inv, nil
+
+	select {
+	case <-fl.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if fl.err != nil {
+		return nil, fl.err
+	}
+	if fl.inv == nil {
+		return nil, fmt.Errorf("DC %d connect failed", dcID)
+	}
+	return fl.inv, nil
 }
 
 func (t *TelegramClient) fetchMessage(ctx context.Context, part index.PartRef, fresh bool) (*tg.Message, error) {
@@ -1354,13 +1663,48 @@ func (t *TelegramClient) Prefetch(files []index.Node) {
 	t.startPrefetchWorkers()
 }
 
+func (t *TelegramClient) handlePrefetchResult(tk prefetchTask, data []byte) {
+	if tk.offset != 0 || tk.part.Crypto != nil || len(data) == 0 {
+		return
+	}
+	if isConfirmedShortJPEG(tk.part, tk.offset, data, partWireSize(tk.part)) {
+		t.mu.Lock()
+		fn := t.onPhotoSizeReconcile
+		t.mu.Unlock()
+		if fn != nil {
+			fn(tk.part, int64(len(data)))
+		}
+		if t.previews != nil && t.previews.Enabled() {
+			t.previews.Put(t.previewKey(tk.part), 0, data)
+		}
+	}
+	extra := t.notePERegion(tk.part, data)
+	if len(extra) > 0 {
+		t.prefMu.Lock()
+		for _, eo := range extra {
+			ek := fmt.Sprintf("%s@%d", t.previewKey(tk.part), eo)
+			if _, seen := t.prefSeen[ek]; !seen {
+				t.prefSeen[ek] = struct{}{}
+				t.prefQueue = append([]prefetchTask{{part: tk.part, offset: eo, key: ek}}, t.prefQueue...)
+			}
+		}
+		t.prefMu.Unlock()
+	}
+}
+
 func (t *TelegramClient) startPrefetchWorkers() {
 	t.prefMu.Lock()
 	defer t.prefMu.Unlock()
-	for t.prefWorkers < 3 && len(t.prefQueue) > 0 {
+	for t.prefWorkers < maxPrefetchWorkers && len(t.prefQueue) > 0 {
 		t.prefWorkers++
 		go func() {
 			for {
+				for waited := 0; t.fgActive.Load() > 0 && waited < 34; waited++ {
+					time.Sleep(150 * time.Millisecond)
+				}
+				if t.fgActive.Load() > 0 {
+					continue
+				}
 				t.prefMu.Lock()
 				if len(t.prefQueue) == 0 {
 					t.prefWorkers--
@@ -1372,21 +1716,10 @@ func (t *TelegramClient) startPrefetchWorkers() {
 				t.prefMu.Unlock()
 
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				data, err := t.fetchCachedChunk(ctx, tk.part, tk.offset)
+				data, err := t.fetchCachedChunkMode(ctx, tk.part, tk.offset, true)
 				cancel()
-				if err == nil && tk.offset == 0 && tk.part.Crypto == nil {
-					extra := t.notePERegion(tk.part, data)
-					if len(extra) > 0 {
-						t.prefMu.Lock()
-						for _, eo := range extra {
-							ek := fmt.Sprintf("%s@%d", t.previewKey(tk.part), eo)
-							if _, seen := t.prefSeen[ek]; !seen {
-								t.prefSeen[ek] = struct{}{}
-								t.prefQueue = append([]prefetchTask{{part: tk.part, offset: eo, key: ek}}, t.prefQueue...)
-							}
-						}
-						t.prefMu.Unlock()
-					}
+				if err == nil {
+					t.handlePrefetchResult(tk, data)
 				}
 				t.prefMu.Lock()
 				delete(t.prefSeen, tk.key)
@@ -1508,7 +1841,7 @@ func (t *TelegramClient) ForwardMessages(ctx context.Context, from *config.ChatR
 	if err != nil {
 		return nil, err
 	}
-	return extractForwardedIDs(upd, len(ids)), nil
+	return extractForwardedIDs(upd, rnd), nil
 }
 
 func (t *TelegramClient) MessagesExist(ctx context.Context, ref *config.ChatRef, ids []int) ([]bool, error) {
@@ -2179,6 +2512,10 @@ func mediaLocation(msg *tg.Message, thumb string) (int, tg.InputFileLocationClas
 	}
 }
 
+// largestPhotoSize selects the highest-resolution Telegram photo size code.
+// Note: PhotoSizeProgressive.Sizes holds Telegram's scan-size estimate and can occasionally
+// exceed the exact byte length returned by upload.getFile; readRawRangeWith surfaces a
+// ShortReadError with ConfirmedSize so WebDAV reconciles the index entry in place.
 func largestPhotoSize(ph *tg.Photo) (string, int64) {
 	bestType := "x"
 	var bestSize int64
@@ -2362,8 +2699,7 @@ func extractSentMessage(upd tg.UpdatesClass) (int, *tg.Message) {
 	return 0, nil
 }
 
-func extractForwardedIDs(upd tg.UpdatesClass, count int) []int {
-	var ids []int
+func extractForwardedIDs(upd tg.UpdatesClass, rnd []int64) []int {
 	var list []tg.UpdateClass
 	switch u := upd.(type) {
 	case *tg.Updates:
@@ -2371,15 +2707,34 @@ func extractForwardedIDs(upd tg.UpdatesClass, count int) []int {
 	case *tg.UpdatesCombined:
 		list = u.Updates
 	}
+	byRandom := make(map[int64]int, len(rnd))
+	var seq []int
 	for _, item := range list {
-		if m, ok := item.(*tg.UpdateNewChannelMessage); ok {
-			if msg, ok := m.Message.(*tg.Message); ok {
-				ids = append(ids, msg.ID)
+		switch u := item.(type) {
+		case *tg.UpdateMessageID:
+			if u.ID > 0 {
+				byRandom[u.RandomID] = u.ID
+			}
+		case *tg.UpdateNewChannelMessage:
+			if msg, ok := u.Message.(*tg.Message); ok && msg.ID > 0 {
+				seq = append(seq, msg.ID)
+			}
+		case *tg.UpdateNewMessage:
+			if msg, ok := u.Message.(*tg.Message); ok && msg.ID > 0 {
+				seq = append(seq, msg.ID)
 			}
 		}
 	}
-	out := make([]int, count)
-	copy(out, ids)
+	out := make([]int, len(rnd))
+	if len(byRandom) > 0 {
+		for i, r := range rnd {
+			out[i] = byRandom[r]
+		}
+		return out
+	}
+	if len(rnd) == 1 && len(seq) == 1 {
+		out[0] = seq[0]
+	}
 	return out
 }
 

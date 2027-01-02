@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 
 	"cloudvault/internal/config"
 	"cloudvault/internal/crypto"
@@ -11,6 +13,24 @@ import (
 
 // ErrNotFound indicates a referenced Telegram message or channel no longer exists.
 var ErrNotFound = errors.New("not found on Telegram")
+
+// ShortReadError reports a confirmed short read from Telegram before the requested range end.
+type ShortReadError struct {
+	Offset        int64 // wire offset where EOF occurred
+	ConfirmedSize int64 // >0 when actual bytes immediately preceded EOF (exact total wire size)
+	Expected      int64 // bytes expected for the requested range
+	Got           int64 // bytes actually delivered for the requested range
+	PartSize      int64
+	Thumb         string
+	EOF           bool
+}
+
+func (e *ShortReadError) Error() string {
+	return fmt.Sprintf("%s: offset=%d confirmed=%d got=%d expected=%d partSize=%d thumb=%q",
+		io.ErrUnexpectedEOF.Error(), e.Offset, e.ConfirmedSize, e.Got, e.Expected, e.PartSize, e.Thumb)
+}
+
+func (e *ShortReadError) Unwrap() error { return io.ErrUnexpectedEOF }
 
 // UserInfo describes the currently signed-in Telegram account.
 type UserInfo struct {

@@ -566,6 +566,9 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 	defer s.untrack(tr)
 
 	ctx := r.Context()
+	rngHeader := r.Header.Get("Range")
+	var written int64
+	var lastPart index.PartRef
 	var partStart int64
 	for _, part := range node.Parts {
 		if ctx.Err() != nil {
@@ -573,14 +576,17 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 		}
 		partEnd := partStart + part.Size - 1
 		if partEnd >= start && partStart <= end {
+			lastPart = part
 			ps := max64(start, partStart) - partStart
 			pe := min64(end, partEnd) - partStart
 			err := s.storage.ReadRange(ctx, part, ps, pe, func(chunk []byte) error {
-				if _, werr := w.Write(chunk); werr != nil {
+				n, werr := w.Write(chunk)
+				written += int64(n)
+				if werr != nil {
 					return werr
 				}
 				s.mu.Lock()
-				tr.Done += int64(len(chunk))
+				tr.Done += int64(n)
 				now := time.Now().UnixMilli()
 				notify := now-tr.lastNotify > 800
 				if notify {
@@ -593,6 +599,12 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 				return nil
 			})
 			if err != nil {
+				var sre *storage.ShortReadError
+				if errors.As(err, &sre) && sre.EOF && part.Thumb != "" && part.Crypto == nil && len(node.Parts) == 1 && sre.ConfirmedSize > 0 && sre.ConfirmedSize < part.Size {
+					if s.index.UpdateSinglePartSize(node.Path, part, sre.ConfirmedSize) {
+						s.logFn(fmt.Sprintf("Reconciled photo size for %s: %d -> %d bytes (confirmed Telegram EOF, thumb=%q)", node.Path, part.Size, sre.ConfirmedSize, part.Thumb))
+					}
+				}
 				if errors.Is(err, storage.ErrNotFound) && ctx.Err() == nil {
 					// Re-check directly against Telegram (uncached) so a transient MTProto error never wipes a file.
 					exists, cerr := s.storage.MessagesExist(ctx, part.Chat, []int{part.MsgID})
@@ -609,12 +621,17 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) error {
 					}
 					s.logFn("Removed missing file from index (confirmed deleted on Telegram): " + node.Path)
 				} else if ctx.Err() == nil {
-					s.logFn(fmt.Sprintf("Read failed for %s: %v", node.Path, err))
+					s.logFn(fmt.Sprintf("Read failed for %s: %v (written=%d expected=%d status=%d range=%q partSize=%d thumb=%q)",
+						node.Path, err, written, contentLen, status, rngHeader, part.Size, part.Thumb))
 				}
 				return nil // headers already sent
 			}
 		}
 		partStart += part.Size
+	}
+	if written != contentLen && ctx.Err() == nil {
+		s.logFn(fmt.Sprintf("Short read for %s: written=%d expected=%d status=%d range=%q partSize=%d thumb=%q",
+			node.Path, written, contentLen, status, rngHeader, lastPart.Size, lastPart.Thumb))
 	}
 	return nil
 }

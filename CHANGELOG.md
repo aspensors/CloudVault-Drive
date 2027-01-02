@@ -2,6 +2,25 @@
 
 All notable changes to **CloudVault Drive** are documented in this file.
 
+## [v1.2.0](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.2.0) — 2027-01-02
+
+### Added
+- **Per-Monitor DPI Awareness V2 (Windows):** embedded application manifest (`rsrc_windows_amd64.syso` via `app.manifest` and `gen_syso.py`), runtime `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` fallback chain, and `WM_DPICHANGED` handling for razor-sharp rendering on HiDPI / 2.5K displays.
+- **Native frameless Win32 WebView2 host (`window_windows.go`):** replaced the wrapper with direct `edge.Chromium` hosting featuring true transparent WebView2 (`COREWEBVIEW2_COLOR{A:0}`), live DWM `Mica` / `MicaAlt` / `Acrylic` backdrop with `DWMWCP_ROUND` corners, `WM_NCCALCSIZE` / `WM_NCHITTEST` resize & Snap Layouts, and a seamless 36 px HTML titlebar with custom SVG window controls (automatically hidden in `--no-tray` browser mode).
+- **Translucent `rustyfiles`-style surfaces:** updated CSS variables (`--rf-*`) and backdrop washes so `mica`, `mica_alt`, `acrylic`, and `glass` cleanly reveal the underlying DWM material while `solid` and browser modes stay opaque.
+- **Photo size reconciliation & diagnostics:** added `ShortReadError` (`io.ErrUnexpectedEOF`), WebDAV `written`/`expected` short-read diagnostics, `UpdateSinglePartSize`, and `ReconcilePhotoPartSize` hook for confirmed complete JPEG EOFs (`FF D8 ... FF D9`) without deleting files.
+- **Tests:** added unit tests for `dcInvoker` single-flight & caller cancellation, `(previewKey, offset)` chunk single-flight, `FLOOD_WAIT` fail-fast, `isConfirmedShortJPEG` prefetch reconciliation, `extractForwardedIDs` `RandomID` mapping, and `ReconcilePhotoPartSize`.
+
+### Fixed
+- **Forwarded message ID scrambling (`extractForwardedIDs`):** mapped forwarded messages strictly via `UpdateMessageID.RandomID` (removing positional fallback for multi-item batches) so items sorted from Saved Messages never receive swapped Telegram message IDs, truncated JPEGs, or `unexpected EOF` errors.
+- **Media download concurrency & timeouts (`internal/storage/telegram.go`):**
+  - Rewrote `dcInvoker` with non-blocking per-`dcID` single-flight (`dcFlight`), detached `runCtx` dial context (20 s timeout), immediate caller cancellation, error logging, and transport-error eviction (no silent fallback to home DC).
+  - Added per-`(previewKey, offset)` single-flight shared by live reads and `Prefetch`, lowered prefetch workers to 1 (pausing during active foreground reads), and bounded concurrent `UploadGetFile` RPCs (`maxConcurrentGF = 6`).
+  - Added 18 s per-request timeouts on `fetchMessage`/`UploadGetFile` and foreground/prefetch `FLOOD_WAIT` fail-fast (`> 5 s` single or `> 15 s` cumulative wait) instead of blocking Explorer/`rustyfiles`.
+  - Cached confirmed short complete JPEGs synchronously in `PreviewCache` so immediate retries avoid extra Telegram round-trips.
+- **Mount retry responsiveness:** lowered `--low-level-retries` in `internal/mount/mounter.go` to `3` so transient read errors do not stall File Explorer / `rustyfiles`.
+- **Env isolation:** unset `WEBVIEW2_DEFAULT_BACKGROUND_COLOR` immediately after `ch.Embed(hwnd)` so it is never inherited by `rclone.exe`.
+
 ## [v1.1.0](https://github.com/aspensors/CloudVault-Drive/releases/tag/v1.1.0) — 2026-12-31
 
 ### Added

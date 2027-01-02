@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ type memBackend struct {
 	blobs          map[int][]byte
 	deleted        []int
 	existsOverride func(ids []int) ([]bool, error)
+	readOverride   func(part index.PartRef, start, end int64, fn func([]byte) error) error
 }
 
 func newMemBackend() *memBackend {
@@ -90,6 +92,9 @@ func (m *memBackend) NewUpload(req storage.UploadRequest) storage.UploadStream {
 }
 
 func (m *memBackend) ReadRange(_ context.Context, part index.PartRef, start, end int64, fn func([]byte) error) error {
+	if m.readOverride != nil {
+		return m.readOverride(part, start, end, fn)
+	}
 	m.mu.Lock()
 	raw, ok := m.blobs[part.MsgID]
 	m.mu.Unlock()
@@ -470,5 +475,97 @@ func TestWebDAVGetErrNotFoundRechecksBeforeDelete(t *testing.T) {
 	_ = resp.Body.Close()
 	if idx.Get("/docs/keep.txt") != nil {
 		t.Fatal("confirmed-deleted message should remove file from index")
+	}
+}
+
+func TestWebDAVShortReadDiagnosticsAndPhotoReconcile(t *testing.T) {
+	idx := index.NewStore("")
+	back := newMemBackend()
+	var logsMu sync.Mutex
+	var logs []string
+	logFn := func(msg string) {
+		logsMu.Lock()
+		logs = append(logs, msg)
+		logsMu.Unlock()
+	}
+	srv := NewServer(idx, back, "tok", "cv", "pass", Hooks{}, logFn, nil)
+	port, err := srv.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	_, _ = idx.Mkdir("/Photos")
+	realPhoto := bytes.Repeat([]byte{0xFF}, 100)
+	back.blobs[201] = realPhoto
+	_, _ = idx.PutFile("/Photos/p.jpg", 120, []index.PartRef{
+		{MsgID: 201, Size: 120, Thumb: "y"},
+	}, 1000)
+
+	// 1. Confirmed ShortReadError from Telegram reconciles photo size without deleting file.
+	back.readOverride = func(part index.PartRef, start, end int64, fn func([]byte) error) error {
+		_ = fn(realPhoto)
+		return &storage.ShortReadError{
+			Offset:        100,
+			ConfirmedSize: 100,
+			Expected:      120,
+			Got:           100,
+			PartSize:      120,
+			Thumb:         part.Thumb,
+			EOF:           true,
+		}
+	}
+	req, _ := http.NewRequest("GET", base+"/Photos/p.jpg", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	node := idx.Get("/Photos/p.jpg")
+	if node == nil || node.Size != 100 || node.Parts[0].Size != 100 {
+		t.Fatalf("expected reconciled photo size=100 without deleting file, got %+v", node)
+	}
+
+	// 2. Subsequent GET serves exact Content-Length=100 and succeeds cleanly.
+	back.readOverride = nil
+	req, _ = http.NewRequest("GET", base+"/Photos/p.jpg", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, rerr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if rerr != nil || resp.StatusCode != http.StatusOK || len(body) != 100 || resp.ContentLength != 100 {
+		t.Fatalf("expected clean reconciled GET (100 bytes), got status=%d cl=%d len=%d err=%v", resp.StatusCode, resp.ContentLength, len(body), rerr)
+	}
+
+	// 3. Silent short read (nil error with written < contentLen) logs diagnostic.
+	_, _ = idx.PutFile("/Photos/silent.jpg", 80, []index.PartRef{
+		{MsgID: 202, Size: 80, Thumb: "x"},
+	}, 1000)
+	back.readOverride = func(part index.PartRef, start, end int64, fn func([]byte) error) error {
+		return fn(bytes.Repeat([]byte{0xAA}, 50))
+	}
+	req, _ = http.NewRequest("GET", base+"/Photos/silent.jpg", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err = http.DefaultClient.Do(req)
+	if err == nil {
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+
+	logsMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logsMu.Unlock()
+	if !strings.Contains(joined, "Reconciled photo size for /Photos/p.jpg: 120 -> 100") {
+		t.Fatalf("missing reconcile log, logs:\n%s", joined)
+	}
+	if !strings.Contains(joined, "Short read for /Photos/silent.jpg: written=50 expected=80") {
+		t.Fatalf("missing silent short-read diagnostic log, logs:\n%s", joined)
 	}
 }

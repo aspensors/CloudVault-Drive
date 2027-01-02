@@ -522,6 +522,11 @@ func (e *Engine) newClientLocked(sess string) (*storage.TelegramClient, error) {
 		return nil, fmt.Errorf("Telegram app key (api_id/api_hash) is not configured")
 	}
 	c := storage.NewTelegramClient(apiID, apiHash, sess, e.previews, e.Log)
+	c.SetOnPhotoSizeReconcile(func(part index.PartRef, newSize int64) {
+		if n := e.index.ReconcilePhotoPartSize(part, newSize); n > 0 {
+			e.Log(fmt.Sprintf("Prefetch reconciled photo size (msg=%d, thumb=%q): %d -> %d bytes", part.MsgID, part.Thumb, part.Size, newSize))
+		}
+	})
 	if len(e.cfg.MasterKey) == 32 {
 		c.SetMasterKey(e.cfg.MasterKey)
 	}
