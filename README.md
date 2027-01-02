@@ -8,7 +8,7 @@
 
 A lightweight cross-platform (Windows / macOS / Linux) **Go** client (`gotd/td` + `rclone` + WinFsp/FUSE) that mounts your Telegram account as a virtual drive with no file-size limit and full authenticated encryption for both file contents and the filename index.
 
-Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **WebView2** window on Windows, system tray integration, `rustyfiles`-compatible sidebar theming (`look.json` v1 / `theme.toml`), and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.1.0**).
+Written from scratch in pure Go (no Electron, `CGO_ENABLED=0`) — a single **~14 MB** binary featuring a native **Per-Monitor DPI V2** frameless **WebView2** window on Windows with live DWM **Mica / Acrylic** transparency, system tray integration, `rustyfiles`-compatible sidebar theming (`look.json` v1 / `theme.toml`), and a local `127.0.0.1` UI (EN / RU). See [CHANGELOG.md](CHANGELOG.md) for release history (latest: **v1.2.0**).
 
 > **Origin & attribution:** inspired by the architecture of [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (English fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**), rewritten from scratch in Go with its own name and the improvements listed below. Appearance contract (`look.json` v1 / `theme.toml`) and sidebar styling tokens follow [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT). Not affiliated with Telegram, Xerife Tech, dimzfrantic, or gelenmedya. See [NOTICE](NOTICE).
 

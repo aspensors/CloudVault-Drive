@@ -8,7 +8,7 @@
 
 Лёгкий кроссплатформенный (Windows / macOS / Linux) клиент на **Go** (`gotd/td` + `rclone` + WinFsp/FUSE), превращающий аккаунт Telegram в виртуальный диск без лимита на размер файла и с полным шифрованием данных и индекса.
 
-Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным окном **WebView2** на Windows, системным треем, боковой раскладкой и темами в стиле `rustyfiles` (`look.json` v1 / `theme.toml`) и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.1.0**).
+Написан с нуля (чистый Go, без Electron и без CGO) — единый бинарник **~14 МБ** с нативным безрамочным окном **WebView2** (**Per-Monitor DPI V2**, живые DWM-материалы **Mica / Acrylic**) на Windows, системным треем, боковой раскладкой и темами в стиле `rustyfiles` (`look.json` v1 / `theme.toml`) и локальным UI на `127.0.0.1` (RU / EN). История версий — в [CHANGELOG.md](CHANGELOG.md) (актуальный релиз: **v1.2.0**).
 
 > **Происхождение и благодарности:** проект вдохновлён архитектурой [dimzfrantic/Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) (английский форк [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco) от **Xerife Tech**), но полностью переписан с нуля на Go (`gotd/td` + `go-webview2`) с собственным именем и улучшениями ниже. Контракт оформления (`look.json` v1 / `theme.toml`) и токены боковой панели ориентированы на публичную документацию [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT). Не аффилирован с Telegram, Xerife Tech, dimzfrantic или gelenmedya. См. [NOTICE](NOTICE).
 
