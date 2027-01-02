@@ -11,7 +11,7 @@ package main
 #include <stdlib.h>
 #include <string.h>
 
-extern void goCVOpenExternal(const char* uri);
+extern void goCVOpenExternal(char* uri);
 
 static GtkWidget* cv_window = NULL;
 static char* cv_allowed_origin = NULL;
@@ -46,7 +46,7 @@ static gboolean cv_decide_policy(WebKitWebView* web_view, WebKitPolicyDecision* 
 				const char* uri = webkit_uri_request_get_uri(req);
 				if (uri && !cv_is_allowed_uri(uri)) {
 					webkit_policy_decision_ignore(decision);
-					goCVOpenExternal(uri);
+					goCVOpenExternal((char*)uri);
 					return TRUE;
 				}
 				if (uri && type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
